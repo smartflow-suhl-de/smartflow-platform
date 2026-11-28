@@ -90,12 +90,27 @@ const login = await app.inject({
   payload: { email: probeEmail, password: probePassword },
 });
 console.log(`probe: login=${login.statusCode}`);
-const raw = login.headers['set-cookie'];
-const cookie = (Array.isArray(raw) ? raw[0] : raw).split(';')[0];
+const rawCookies = login.headers['set-cookie'];
+const cookie = (Array.isArray(rawCookies) ? rawCookies[0] : rawCookies).split(';')[0];
+
+// The operator starts in the own workspace - the user row carries no tenant - so
+// the healthy customer tenant is proven by switching the session into it. The
+// session decides the tenant, never a header: reading the own workspace would
+// answer 200 as well and prove nothing about the tenant next to the broken one.
+const switched = await app.inject({
+  method: 'POST',
+  url: '/api/v1/auth/tenant',
+  headers: { cookie },
+  payload: { tenantId: health },
+});
+console.log(`probe: switch=${switched.statusCode}`);
+
 const list = await app.inject({
   method: 'GET',
   url: '/api/v1/websites',
-  headers: { cookie, 'x-tenant-id': health },
+  headers: { cookie },
 });
 console.log(`probe: websites=${list.statusCode}`);
+// And it is that tenant's site, not an empty list any readable database answers.
+console.log(`probe: sites=${JSON.stringify((list.json().items ?? []).map((site) => site.name))}`);
 await app.close();

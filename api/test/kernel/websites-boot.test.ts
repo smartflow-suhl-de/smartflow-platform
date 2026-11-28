@@ -48,8 +48,13 @@ for (const mode of ['garbage', 'directory']) {
   test(`a broken tenant database does not stop the platform (${mode})`, async () => {
     const { code, out } = await runProbe(mode);
     assert.equal(code, 0, out.slice(-2_000));
-    // The healthy tenant is usable: the operator signed in and listed its sites.
+    // The healthy tenant is usable, and it is *that* tenant: the operator signs
+    // in, switches the session into the customer tenant, and sees the site that
+    // lives in its database. Reading the own workspace would answer 200 as well
+    // and prove nothing about the tenant whose neighbour was damaged.
     assert.match(out, /probe: login=200/, out.slice(-2_000));
+    assert.match(out, /probe: switch=200/, out.slice(-2_000));
     assert.match(out, /probe: websites=200/, out.slice(-2_000));
+    assert.match(out, /probe: sites=\["Gesund"\]/, out.slice(-2_000));
   });
 }
