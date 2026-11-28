@@ -393,6 +393,53 @@ test('a stored version is immutable and numbered per site', async (t) => {
   );
 });
 
+test('two versions saved in the same millisecond still list newest first', async (t) => {
+  const session = await setup(t);
+  const site = await createSite(session, session.admin);
+  const artifacts = specArtifacts();
+  const database = session.ctx.tenantDb(session.tenantId);
+
+  for (const source of ['upload', 'designer']) {
+    const created = await inject(
+      session,
+      session.admin,
+      'POST',
+      `/api/v1/websites/${site.id}/design-specs`,
+      { ...artifacts, source },
+    );
+    assert.equal(created.statusCode, 201, created.payload);
+  }
+
+  // Both writes land in the same millisecond on a fast machine, and the id is
+  // random: `order by created_at desc, id desc` then depends on which random id
+  // was drawn. The list would show v1 above v2 in half the runs - a flake in the
+  // suite, but a wrong answer in the panel. The tie is broken by insertion order,
+  // so the newer version stays on top whatever the ids are.
+  database
+    .prepare("update web_design_specs set id = 'dsg_zzz' where site_id = ? and version = 'v1'")
+    .run(site.id);
+  database
+    .prepare("update web_design_specs set id = 'dsg_aaa' where site_id = ? and version = 'v2'")
+    .run(site.id);
+  database
+    .prepare(
+      "update web_design_specs set created_at = '2026-01-01T00:00:00.000Z' where site_id = ?",
+    )
+    .run(site.id);
+
+  const list = await inject(
+    session,
+    session.admin,
+    'GET',
+    `/api/v1/websites/${site.id}/design-specs`,
+  );
+  const items = (list.json() as { items: Array<{ version: string }> }).items;
+  assert.deepEqual(
+    items.map((item) => item.version),
+    ['v2', 'v1'],
+  );
+});
+
 test('a design version of another tenant is not reachable', async (t) => {
   const session = await setup(t);
   const other = await addTenant(session, 'Südwind');

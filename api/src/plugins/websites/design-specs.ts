@@ -94,7 +94,9 @@ export function latestDesignSpec(
 ): DesignSpecRow | undefined {
   return database
     .prepare(
-      'select * from web_design_specs where site_id = ? order by created_at desc, id desc limit 1',
+      // Same tie-break as the list: a build that names no version must pin the
+      // newest one, not the one with the larger random id.
+      'select * from web_design_specs where site_id = ? order by created_at desc, rowid desc limit 1',
     )
     .get(siteId) as DesignSpecRow | undefined;
 }
@@ -128,8 +130,12 @@ export function registerDesignSpecs(runtime: Runtime): void {
       const site = requireSite(database, request.params.siteId);
       const rows = database
         .prepare(
+          // `rowid` breaks the tie: two versions written in the same millisecond
+          // share `created_at`, and the id is random, so ordering by it decided
+          // "newest" by luck and could show v1 above v2. The rowid follows the
+          // insertion order of the table, which is the version order.
           `select * from web_design_specs where site_id = ?
-            order by created_at desc, id desc limit ?`,
+            order by created_at desc, rowid desc limit ?`,
         )
         .all(site.id, MAX_DESIGN_SPECS) as DesignSpecRow[];
       return { items: rows.map(specSummary), latest: rows[0] ? specSummary(rows[0]) : null };
