@@ -35,6 +35,20 @@ jobs:
       - name: Test
         run: npm test
 
+      # The site template has its own lockfile, so the root audit never looked at
+      # it. `--omit=dev` is the set that actually ships inside a built site.
+      #
+      # The step reports, it does not gate: the template stays on its current
+      # Astro version in this PR, and its 5 open advisories (1 critical, 3 high,
+      # 1 low - AVIF RCE, sharp/libvips, Zod memory) are tracked in the upgrade
+      # issue. A gate that is red from the first run teaches everyone to ignore
+      # it, so this one keeps the list visible on every CI run instead.
+      # Remove `continue-on-error` in the same PR that lands the Astro upgrade.
+      - name: Audit the site template
+        continue-on-error: true
+        run: npm audit --omit=dev
+        working-directory: templates/astro-site
+
       - name: Build
         run: npm run build
 

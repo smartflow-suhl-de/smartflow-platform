@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Badge, Button, Card, CardHeader, Field } from '../components/ui';
+import { Badge, Button, Card, CardHeader, ConfirmModal, Field } from '../components/ui';
 import { ApiError, api } from '../lib/api';
 import { formatApiError, formatDateTime, type Locale, type Messages } from '../lib/i18n';
 import { canEditDesign, designCssExcerpt } from '../lib/websites';
@@ -50,7 +50,12 @@ export function WebsiteDesignCard({
   const [check, setCheck] = useState<WebsiteDesignCheck | null>(null);
   const [files, setFiles] = useState<WebsiteDesignFile[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
+  // A version is history: deleting one asks first, like deleting a website does.
+  const [pendingDelete, setPendingDelete] = useState<WebsiteDesignSpecSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The server knows what is wrong ("ink on paper has 1.31:1 instead of 12:1");
+  // the generic code line throws that away, so the field messages are kept.
+  const [fieldIssues, setFieldIssues] = useState<Array<{ field: string; message: string }>>([]);
   const [feedback, setFeedback] = useState<string | null>(null);
 
   const editable = canEditDesign(role);
@@ -98,12 +103,32 @@ export function WebsiteDesignCard({
     }
   }
 
+  function reportSpecError(err: unknown): void {
+    setCheck(null);
+    if (err instanceof ApiError) {
+      const entries = Object.entries(err.fields);
+      setFieldIssues(entries.map(([field, message]) => ({ field, message })));
+      // A spec rejection that names the offending field already says everything;
+      // the generic "check the highlighted fields" would only repeat it.
+      setError(entries.length > 0 ? null : formatApiError(err, locale));
+      return;
+    }
+    setFieldIssues([]);
+    setError(formatApiError(err, locale));
+  }
+
+  function clearIssues(): void {
+    setFieldIssues([]);
+    setError(null);
+  }
+
   async function handleValidate(): Promise<void> {
     setBusy('validate');
-    setError(null);
+    clearIssues();
     setFeedback(null);
     try {
       const result = await api.validateWebsiteDesignSpec(siteId, artifacts);
+      setFieldIssues([]);
       setCheck(result);
       setFeedback(messages.websites.designValid(Object.keys(result.tokens.light).length));
       setSelected(null);
@@ -111,8 +136,7 @@ export function WebsiteDesignCard({
     } catch (err) {
       // A rejected spec is the normal case here, so the message belongs to the
       // form and not to the page: the person has to fix exactly these fields.
-      setCheck(null);
-      setError(formatApiError(err, locale));
+      reportSpecError(err);
     } finally {
       setBusy(null);
     }
@@ -124,11 +148,13 @@ export function WebsiteDesignCard({
     setFeedback(null);
     try {
       const saved = await api.saveWebsiteDesignSpec(siteId, artifacts);
-      setFeedback(messages.websites.designCreated(saved.version));
       await loadVersions();
       await selectVersion(saved.id);
+      // Set after `selectVersion`, which starts by clearing stale messages: the
+      // confirmation is about the save, not about the selection.
+      setFeedback(messages.websites.designCreated(saved.version));
     } catch (err) {
-      setError(formatApiError(err, locale));
+      reportSpecError(err);
     } finally {
       setBusy(null);
     }
@@ -171,6 +197,7 @@ export function WebsiteDesignCard({
   }
 
   async function handleDelete(specId: string): Promise<void> {
+    setPendingDelete(null);
     setBusy('delete');
     setError(null);
     setFeedback(null);
@@ -197,6 +224,14 @@ export function WebsiteDesignCard({
 
   const cssFile = files.find((file) => file.path.endsWith('design.css'));
 
+  /** The message for one control; the server names fields, the form marks them. */
+  function issueFor(...prefixes: string[]): string | undefined {
+    const hit = fieldIssues.find((issue) =>
+      prefixes.some((prefix) => issue.field.startsWith(prefix)),
+    );
+    return hit?.message;
+  }
+
   return (
     <Card>
       <CardHeader
@@ -219,6 +254,17 @@ export function WebsiteDesignCard({
             <span>{error}</span>
           </div>
         ) : null}
+        {fieldIssues.length > 0 ? (
+          <div className="sf-alert sf-alert-bad" role="alert">
+            <ul style={{ margin: 0, paddingLeft: '1.2em' }}>
+              {fieldIssues.map((issue) => (
+                <li key={issue.field}>
+                  <span className="numeric">{issue.field}</span> — {issue.message}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
 
         {editable ? (
           <div className="sf-design-form">
@@ -226,6 +272,7 @@ export function WebsiteDesignCard({
               label={messages.websites.designProductLabel}
               hint={messages.websites.designChars(artifacts.product_md.length, LIMITS.product_md)}
               htmlFor="sf-design-product"
+              error={issueFor('product_md')}
             >
               <textarea
                 id="sf-design-product"
@@ -243,6 +290,7 @@ export function WebsiteDesignCard({
               label={messages.websites.designMdLabel}
               hint={messages.websites.designChars(artifacts.design_md.length, LIMITS.design_md)}
               htmlFor="sf-design-md"
+              error={issueFor('design_md', 'typography', 'rounded', 'spacing')}
             >
               <textarea
                 id="sf-design-md"
@@ -260,6 +308,7 @@ export function WebsiteDesignCard({
               label={messages.websites.designJsonLabel}
               hint={messages.websites.designChars(artifacts.design_json.length, LIMITS.design_json)}
               htmlFor="sf-design-json"
+              error={issueFor('design_json')}
             >
               <textarea
                 id="sf-design-json"
@@ -358,7 +407,7 @@ export function WebsiteDesignCard({
                       variant="ghost"
                       size="sm"
                       disabled={busy !== null}
-                      onClick={() => void handleDelete(version.id)}
+                      onClick={() => setPendingDelete(version)}
                     >
                       {messages.websites.designDelete}
                     </Button>
@@ -369,6 +418,23 @@ export function WebsiteDesignCard({
           )}
         </div>
       </div>
+
+      <ConfirmModal
+        open={pendingDelete !== null}
+        title={
+          pendingDelete === null ? '' : messages.websites.designDeleteTitle(pendingDelete.version)
+        }
+        description={messages.websites.designDeleteBody}
+        confirmLabel={messages.websites.designDelete}
+        cancelLabel={messages.common.cancel}
+        closeLabel={messages.common.close}
+        danger
+        busy={busy === 'delete'}
+        onConfirm={() => {
+          if (pendingDelete !== null) void handleDelete(pendingDelete.id);
+        }}
+        onCancel={() => setPendingDelete(null)}
+      />
     </Card>
   );
 }

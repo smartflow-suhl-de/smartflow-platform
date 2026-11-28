@@ -13,7 +13,9 @@ import { ApiError, api, isAbortError } from '../lib/api';
 import { formatApiError, formatDateTime, type Locale, type Messages } from '../lib/i18n';
 import {
   approvalStateTone,
+  canPreview,
   canPublish,
+  deliveryUrlState,
   formatBuildDuration,
   siteStatusTone,
 } from '../lib/websites';
@@ -52,9 +54,14 @@ export function WebsiteDetailPage({ siteId, role, locale, messages }: WebsiteDet
   const [goal, setGoal] = useState('');
   const [pageList, setPageList] = useState('/, /kontakt');
 
+  /**
+   * `quiet` leaves the spinner alone. A card that triggered the reload keeps its
+   * textareas and its confirmation; `onBuildQueued={load}` used to unmount the
+   * design card and wipe a half-typed spec.
+   */
   const load = useCallback(
-    (signal?: AbortSignal) => {
-      setLoading(true);
+    (signal?: AbortSignal, options: { quiet?: boolean } = {}) => {
+      if (options.quiet !== true) setLoading(true);
       setError(null);
       Promise.all([
         api.getWebsite(siteId, signal),
@@ -90,6 +97,8 @@ export function WebsiteDetailPage({ siteId, role, locale, messages }: WebsiteDet
     lastBuild === null
       ? null
       : (approvals.find((entry) => entry.build_id === lastBuild.id) ?? null);
+  const previewable = canPreview(lastBuild);
+  const urlState = deliveryUrlState({ url: detail?.url ?? null });
   const publishable = canPublish(role, lastBuild, approvals, {
     requireApproval: detail?.require_approval !== false,
     released: detail?.release?.build_id === lastBuild?.id,
@@ -123,6 +132,28 @@ export function WebsiteDetailPage({ siteId, role, locale, messages }: WebsiteDet
       load();
     } catch (err) {
       setError(formatApiError(err, locale));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handlePreview(): Promise<void> {
+    setBusy('preview');
+    setError(null);
+    setFeedback(null);
+    try {
+      const link = await api.createWebsitePreview(siteId);
+      setFeedback(messages.websites.previewOpened);
+      // A new tab keeps the panel reachable; the link itself is single-build and
+      // expires after two hours.
+      window.open(link.preview_url, '_blank', 'noopener,noreferrer');
+    } catch (err) {
+      // No successful build yet is the common case, not a failure of the panel.
+      if (err instanceof ApiError && err.status === 409) {
+        setError(messages.websites.previewNeedsBuild);
+      } else {
+        setError(formatApiError(err, locale));
+      }
     } finally {
       setBusy(null);
     }
@@ -246,6 +277,16 @@ export function WebsiteDetailPage({ siteId, role, locale, messages }: WebsiteDet
             </Button>
             <Button
               variant="secondary"
+              disabled={busy !== null || !previewable}
+              title={previewable ? undefined : messages.websites.previewNeedsBuild}
+              onClick={() => void handlePreview()}
+            >
+              {busy === 'preview'
+                ? messages.websites.previewStarting
+                : messages.websites.previewAction}
+            </Button>
+            <Button
+              variant="secondary"
               disabled={busy !== null || !lastBuildOk}
               title={lastBuildOk ? undefined : messages.websites.approvalNeedsBuild}
               onClick={() => void handleRequestApproval()}
@@ -303,6 +344,32 @@ export function WebsiteDetailPage({ siteId, role, locale, messages }: WebsiteDet
             </div>
           </Card>
         ) : null}
+
+        <Card>
+          <CardHeader
+            title={messages.websites.deliveryUrlTitle}
+            meta={urlState === 'ready' ? messages.websites.approvalLinkHint : undefined}
+          />
+          <div className="sf-card-body">
+            {urlState === 'ready' ? (
+              <>
+                <p className="sf-card-text">
+                  <a
+                    className="numeric"
+                    href={detail.url ?? undefined}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {detail.url}
+                  </a>
+                </p>
+                <p className="sf-card-text">{messages.websites.deliveryUrlHint}</p>
+              </>
+            ) : (
+              <p className="sf-card-text">{messages.websites.deliveryUrlMissing}</p>
+            )}
+          </div>
+        </Card>
 
         <div className="sf-settings-grid">
           <Card>
@@ -476,7 +543,7 @@ export function WebsiteDetailPage({ siteId, role, locale, messages }: WebsiteDet
             role={role}
             locale={locale}
             messages={messages}
-            onBuildQueued={load}
+            onBuildQueued={() => load(undefined, { quiet: true })}
           />
 
           <Card>

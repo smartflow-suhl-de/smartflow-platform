@@ -13,7 +13,7 @@ export const manifest: PluginManifest = {
   version: '0.4.0',
   apiVersion: 1,
   scope: 'tenant',
-  dependsOn: ['llm-providers'],
+  dependsOn: ['tenants', 'llm-providers'],
   nav: {
     label: 'Webseiten',
     path: '/websites',

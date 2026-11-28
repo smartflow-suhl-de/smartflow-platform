@@ -669,6 +669,13 @@ export interface Messages {
     copyLink: string;
     copied: string;
     copyFailed: string;
+    deliveryUrlTitle: string;
+    deliveryUrlHint: string;
+    deliveryUrlMissing: string;
+    previewAction: string;
+    previewStarting: string;
+    previewOpened: string;
+    previewNeedsBuild: string;
     publishAction: string;
     publishing: string;
     publishBlocked: string;
@@ -725,6 +732,8 @@ export interface Messages {
     intro: string;
     changesTitle: string;
     noPages: string;
+    openPreview: string;
+    previewMissing: string;
     stateOpen: string;
     stateApproved: string;
     stateChanges: string;
@@ -1446,6 +1455,15 @@ const DE: Messages = {
     copyLink: 'Kopieren',
     copied: 'Kopiert',
     copyFailed: 'Kopieren nicht möglich. Markieren Sie den Link von Hand.',
+    deliveryUrlTitle: 'Adresse',
+    deliveryUrlHint:
+      'Wird ausgeliefert, sobald eine Freigabe vorliegt oder ein Build veröffentlicht ist.',
+    deliveryUrlMissing:
+      'Noch nicht veröffentlicht — die Adresse antwortet erst nach Freigabe oder Livegang.',
+    previewAction: 'Vorschau öffnen',
+    previewStarting: 'Vorschau wird erzeugt …',
+    previewOpened: 'Vorschau geöffnet. Der Link gilt zwei Stunden und zeigt genau diesen Build.',
+    previewNeedsBuild: 'Erst ein erfolgreicher Build lässt sich ansehen.',
     publishAction: 'Veröffentlichen',
     publishing: 'Wird veröffentlicht …',
     publishBlocked:
@@ -1509,6 +1527,9 @@ const DE: Messages = {
       'Bitte prüfen Sie die Seiten und geben Sie den Stand frei oder wünschen Sie eine Änderung. Es ist kein Konto nötig.',
     changesTitle: 'Seiten in diesem Entwurf',
     noPages: 'Dieser Entwurf enthält noch keine Seiten.',
+    openPreview: 'Gebaute Seite öffnen',
+    previewMissing:
+      'Die gebaute Seite ist noch nicht abrufbar. Bitte wenden Sie sich an die Agentur.',
     stateOpen: 'Offen',
     stateApproved: 'Freigegeben',
     stateChanges: 'Änderung gewünscht',
@@ -2222,6 +2243,13 @@ const EN: Messages = {
     copyLink: 'Copy',
     copied: 'Copied',
     copyFailed: 'Copy failed. Select the link and copy it manually.',
+    deliveryUrlTitle: 'Address',
+    deliveryUrlHint: 'Served once an approval exists or a build has been published.',
+    deliveryUrlMissing: 'Not published yet — the address answers only after approval or go-live.',
+    previewAction: 'Open preview',
+    previewStarting: 'Creating preview …',
+    previewOpened: 'Preview opened. The link is valid for two hours and covers exactly this build.',
+    previewNeedsBuild: 'A successful build is required first.',
     publishAction: 'Publish',
     publishing: 'Publishing …',
     publishBlocked: 'Publishing needs a successful build and the client approval.',
@@ -2281,6 +2309,8 @@ const EN: Messages = {
     intro: 'Review the pages, then approve this version or ask for a change. No account is needed.',
     changesTitle: 'Pages in this draft',
     noPages: 'This draft has no pages yet.',
+    openPreview: 'Open the built page',
+    previewMissing: 'The built page is not reachable yet. Please contact the agency.',
     stateOpen: 'Open',
     stateApproved: 'Approved',
     stateChanges: 'Changes requested',

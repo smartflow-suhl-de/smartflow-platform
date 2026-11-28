@@ -676,3 +676,118 @@ test('every contrast rule holds for the template palette in both modes', () => {
     }
   }
 });
+
+test('a version number is never reused after a version in the middle is deleted', async (t) => {
+  const session = await setup(t);
+  const site = await createSite(session, session.admin);
+  const versions: string[] = [];
+  for (let index = 0; index < 3; index += 1) {
+    const stored = await inject(
+      session,
+      session.admin,
+      'POST',
+      `/api/v1/websites/${site.id}/design-specs`,
+      specArtifacts(),
+    );
+    assert.equal(stored.statusCode, 201, stored.payload);
+    versions.push((stored.json() as { version: string }).version);
+  }
+  assert.deepEqual(versions, ['v1', 'v2', 'v3']);
+
+  // No build refers to `v2`, so it can go; `count(*) + 1` would now hand out
+  // `v3` again and the unique index would answer 500.
+  const list = await inject(
+    session,
+    session.admin,
+    'GET',
+    `/api/v1/websites/${site.id}/design-specs`,
+  );
+  const items = (list.json() as { items: Array<{ id: string; version: string }> }).items;
+  const second = items.find((item) => item.version === 'v2');
+  assert.ok(second, 'v2 must be listed before it can be deleted');
+  const gone = await inject(
+    session,
+    session.admin,
+    'DELETE',
+    `/api/v1/websites/${site.id}/design-specs/${second.id}`,
+  );
+  assert.equal(gone.statusCode, 204, gone.payload);
+
+  const next = await inject(
+    session,
+    session.admin,
+    'POST',
+    `/api/v1/websites/${site.id}/design-specs`,
+    specArtifacts(),
+  );
+  assert.equal(next.statusCode, 201, next.payload);
+  // Not `v3` again: a reused number would silently change what an old approval
+  // and an old build refer to.
+  assert.equal((next.json() as { version: string }).version, 'v4');
+});
+
+test('a design value that is not a plain CSS value is rejected, not injected', async (t) => {
+  const session = await setup(t);
+  const site = await createSite(session, session.admin);
+
+  for (const [path, replacement] of [
+    ['rounded: sm:', 'rounded:\n  sm: 3px; } body { display: none'],
+    ['spacing: md:', 'spacing:\n  md: calc(100vw - 1px)'],
+    ['fontFamily: display', "fontFamily: 'Inter'; } body { background: url(//evil.test/x) } .x {"],
+  ] as Array<[string, string]>) {
+    const spec = specArtifacts();
+    const lines = spec.design_md.split('\n');
+    const start = lines.findIndex((line) => line.includes(path.split(':')[0] as string));
+    assert.ok(start >= 0, `the fixture must contain ${path}`);
+    if (path === 'rounded: sm:') {
+      lines.splice(start, 2, ...replacement.split('\n'));
+    } else if (path === 'spacing: md:') {
+      lines.splice(start, 2, ...replacement.split('\n'));
+    } else {
+      const family = lines.findIndex((line) => line.includes('fontFamily'));
+      lines[family] = `    ${replacement}`;
+    }
+    const response = await inject(
+      session,
+      session.admin,
+      'POST',
+      `/api/v1/websites/${site.id}/design-specs/validate`,
+      { ...spec, design_md: lines.join('\n') },
+    );
+    // A value that would be pasted into the delivered stylesheet must fail here,
+    // with the field named, and never reach a build.
+    assert.equal(response.statusCode, 422, `${path}: ${response.payload}`);
+    const body = response.json() as { error: { code: string } };
+    assert.equal(body.error.code, 'validation_failed');
+  }
+});
+
+test('a build queued by a finished AI run is pinned to the newest version too', async (t) => {
+  const session = await setup(t);
+  const site = await createSite(session, session.admin);
+  const stored = await inject(
+    session,
+    session.admin,
+    'POST',
+    `/api/v1/websites/${site.id}/design-specs`,
+    specArtifacts(),
+  );
+  const specId = (stored.json() as { id: string }).id;
+
+  // The automatic build goes through `queueAiBuild`, not through `POST /builds`.
+  // Without the pin it rendered the template palette, and the site lost the
+  // design the customer had approved on the next publish.
+  const database = session.ctx.tenantDb(session.tenantId);
+  const { queueAiBuild } = await import('../../src/plugins/websites/build-queue.ts');
+  const queued = queueAiBuild(database, {
+    siteId: site.id,
+    now: new Date().toISOString(),
+  });
+  assert.ok(queued, 'the AI build must be queued');
+  assert.equal(queued.design_spec_id, specId);
+  assert.equal(queued.trigger, 'ai');
+
+  // A second run while that build waits finds it and queues nothing.
+  const again = queueAiBuild(database, { siteId: site.id, now: new Date().toISOString() });
+  assert.equal(again, null);
+});

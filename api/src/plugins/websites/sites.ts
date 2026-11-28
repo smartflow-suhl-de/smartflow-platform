@@ -20,8 +20,9 @@ import {
 } from './store.ts';
 import { errorSchema, optionalText, parseLimit, type Runtime } from './runtime.ts';
 import type { Delivery } from './delivery.ts';
+import type { SiteBuilds } from './build-worker.ts';
 
-export function registerSites(runtime: Runtime, delivery: Delivery): void {
+export function registerSites(runtime: Runtime, delivery: Delivery, builds: SiteBuilds): void {
   // --- Sites ---------------------------------------------------------------
 
   runtime.app.get<{
@@ -230,11 +231,13 @@ export function registerSites(runtime: Runtime, delivery: Delivery): void {
         );
 
       const created = requireSite(database, id);
-      // A site becomes reachable as soon as it exists: the preview link is the
-      // first thing anyone opens, and it must not depend on a build.
-      const withPort = delivery.ensure(runtime.tenantIdOf(request), created);
+      // No port and no listener on creation. The range is one global block of 20
+      // shared by every tenant, and only deleting a site frees a slot again, so a
+      // draft that is nothing but a row must not take one: any employee could
+      // otherwise exhaust the range for all tenants. The address appears with the
+      // first build or publish.
       reply.code(201);
-      return { ...siteDetail(database, withPort), url: delivery.publicUrl(withPort) };
+      return { ...siteDetail(database, created), url: null };
     },
   );
 
@@ -334,8 +337,9 @@ export function registerSites(runtime: Runtime, delivery: Delivery): void {
       const updated = requireSite(database, site.id);
       // A changed target moves the listener between the container interface and
       // loopback, so the port is re-bound here rather than at the next restart.
-      const withPort = delivery.ensure(runtime.tenantIdOf(request), updated);
-      return { ...siteDetail(database, withPort), url: delivery.publicUrl(withPort) };
+      // A change does not hand out a port either; only a finished build that goes
+      // live does, through the settle path.
+      return { ...siteDetail(database, updated), url: delivery.publicUrl(updated) };
     },
   );
 
@@ -356,6 +360,8 @@ export function registerSites(runtime: Runtime, delivery: Delivery): void {
       }
       database.prepare('delete from web_sites where id = ?').run(site.id);
       delivery.stop(site.id);
+      // The rows cascade with the site; the bytes on disk do not.
+      builds.removeSiteFiles(runtime.tenantIdOf(request), site.id);
       return reply.code(204).send();
     },
   );

@@ -6,6 +6,7 @@ import {
   MAX_DESIGN_SPECS,
   assertSpecSizes,
   readDesignSpec,
+  specInvalid,
   type DesignSpecResult,
 } from './design-tokens.ts';
 import {
@@ -212,15 +213,14 @@ export function registerDesignSpecs(runtime: Runtime): void {
 
       const timestamp = runtime.now().toISOString();
       const id = newId('dsg');
-      const version = nextVersion(database, site.id);
-      database
-        .prepare(
-          `insert into web_design_specs
-             (id, site_id, version, product_md, design_md, design_json, tokens_json,
-              problems_json, source, created_by, created_at)
-           values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
+      const insert = database.prepare(
+        `insert into web_design_specs
+           (id, site_id, version, product_md, design_md, design_json, tokens_json,
+            problems_json, source, created_by, created_at)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      const write = (version: string) => {
+        insert.run(
           id,
           site.id,
           version,
@@ -233,6 +233,25 @@ export function registerDesignSpecs(runtime: Runtime): void {
           request.user?.id ?? 'unknown',
           timestamp,
         );
+      };
+      // Two saves can pick the same number before either insert has committed.
+      // The unique index is the real guard, so a collision is retried with the
+      // next number instead of becoming a 500.
+      let written = false;
+      for (let attempt = 0; attempt < 5 && !written; attempt += 1) {
+        try {
+          write(nextVersion(database, site.id));
+          written = true;
+        } catch (error) {
+          const message = error instanceof Error ? error.message : '';
+          if (!message.includes('unique') && !message.includes('constraint')) {
+            throw specInvalid('Die Version konnte nicht gespeichert werden.', 'version');
+          }
+        }
+      }
+      if (!written) {
+        throw specInvalid('Die Version konnte nicht gespeichert werden.', 'version');
+      }
       reply.code(201);
       return specSummary(findSpec(database, site.id, id));
     },
@@ -369,10 +388,21 @@ export function registerDesignSpecs(runtime: Runtime): void {
   );
 }
 
-/** `v1`, `v2`, … within one site; the unique index is the real guard. */
+/**
+ * `v1`, `v2`, … within one site. Counting rows is wrong as soon as a version in
+ * the middle is deleted: `count(*)` would hand out a number that still exists and
+ * the unique index would turn that into a 500. The next free number is therefore
+ * one past the highest used one — a deleted gap stays a gap on purpose, because a
+ * reused number would silently change what an old approval refers to.
+ */
 function nextVersion(database: ReturnType<Runtime['tenantDatabase']>, siteId: string): string {
-  const row = database
-    .prepare('select count(*) as count from web_design_specs where site_id = ?')
-    .get(siteId) as { count: number };
-  return `v${row.count + 1}`;
+  const rows = database
+    .prepare('select version from web_design_specs where site_id = ?')
+    .all(siteId) as Array<{ version: string }>;
+  let highest = 0;
+  for (const row of rows) {
+    const parsed = Number.parseInt(row.version.replace(/^v/, ''), 10);
+    if (Number.isFinite(parsed) && parsed > highest) highest = parsed;
+  }
+  return `v${highest + 1}`;
 }

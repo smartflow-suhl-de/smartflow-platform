@@ -36,6 +36,12 @@ export interface SiteBuilds {
   artifactDir(tenantId: string, buildId: string): string | null;
   /** Total size and file count of an artifact directory. */
   artifactStats(tenantId: string, buildId: string): ArtifactStats | null;
+  /**
+   * Removes every file a site left on disk. The databases cascade on delete, the
+   * build directory does not, so a deleted site would otherwise keep its bytes
+   * forever.
+   */
+  removeSiteFiles(tenantId: string, siteId: string): void;
 }
 
 export interface ArtifactStats {
@@ -45,6 +51,132 @@ export interface ArtifactStats {
 }
 
 const LOG_LIMIT = 20_000;
+
+/**
+ * Cheap fingerprint of a dependency tree: the packages and their versions.
+ * Copying the whole tree just to compare it would defeat the purpose, and a
+ * matching version list is the only thing that matters for a build. A tree that
+ * cannot be read is `''`, so it never looks equal to a real one and gets
+ * refreshed instead of trusted.
+ */
+export function dependencyStamp(root: string): string {
+  try {
+    return readdirSync(root, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((entry) => {
+        const pkg = join(root, entry.name, 'package.json');
+        const version = existsSync(pkg)
+          ? (JSON.parse(readFileSync(pkg, 'utf8')) as { version?: unknown }).version
+          : '';
+        return `${entry.name}@${typeof version === 'string' ? version : ''}`;
+      })
+      .join(',');
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * A YAML frontmatter scalar. Titles come from the model and from the customer, so
+ * they may contain a quote, a backslash or a newline; an unescaped newline ends
+ * the block and makes the whole file unreadable for the site build.
+ */
+export function quoteFrontmatter(value: string): string {
+  const escaped = value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  return `"${escaped.replace(/\r?\n/g, ' ').replace(/\r/g, ' ')}"`;
+}
+
+/**
+ * A suspended tenant has no open database: opening it throws `tenant_suspended`.
+ * The worker is a loop over every database of the platform, so one such tenant
+ * must not end the loop - and it must not be able to kill the API process
+ * either. The scan therefore skips anything but `active` and treats a database
+ * that refuses to open as "nothing to do here".
+ *
+ * Exported because this is exactly the path that used to crash the process, and a
+ * test can prove it without spawning a build.
+ */
+export function scanActiveTenants<T>(
+  tenants: ReadonlyArray<{ id: string; status: string }>,
+  openDatabase: (tenantId: string) => Db,
+  visit: (tenantId: string, database: Db) => T | null,
+  log: { error(bindings: Record<string, unknown>, message: string): void },
+): T | null {
+  for (const tenant of tenants) {
+    if (tenant.status !== 'active') continue;
+    try {
+      const found = visit(tenant.id, openDatabase(tenant.id));
+      if (found !== null) return found;
+    } catch (error) {
+      log.error({ err: error, tenantId: tenant.id }, 'site worker skipped a tenant database');
+    }
+  }
+  return null;
+}
+
+/**
+ * Prepares the tree a build runs in and tells the caller whether it may run.
+ *
+ * Two things must never happen here: a missing template dependency must not stop
+ * the API from starting (only builds report it), and stale dependencies in the
+ * data volume must not be trusted just because `astro` is present.
+ *
+ * `tsconfck` walks up from the build directory to `/` looking for a
+ * `tsconfig.json`, and the read allowlist turns an unreadable `stat` into a hard
+ * error, so the builds root carries sentinels to stop that walk.
+ */
+export function prepareBuildRoot(options: {
+  buildsRoot: string;
+  templateDir: string;
+  log: {
+    error(bindings: Record<string, unknown>, message: string): void;
+    warn(bindings: Record<string, unknown>, message: string): void;
+  };
+}): { ready: boolean; reason: string } {
+  const { buildsRoot, templateDir, log } = options;
+  mkdirSync(buildsRoot, { recursive: true, mode: 0o700 });
+  for (const name of ['tsconfig.json', 'jsconfig.json']) {
+    const sentinel = join(buildsRoot, name);
+    if (!existsSync(sentinel)) writeFileSync(sentinel, '{}\n', { mode: 0o600 });
+  }
+  // Dependencies live under the builds root, not next to the template: tools
+  // resolve a module's real path and then walk upward for a `tsconfig.json`,
+  // and every step of that walk must stay inside the read allowlist.
+  const deps = join(buildsRoot, 'node_modules');
+  const fresh = join(templateDir, 'node_modules');
+  const copy = (): void => {
+    cpSync(fresh, deps, { recursive: true });
+    writeFileSync(join(deps, 'tsconfig.json'), '{}\n', { mode: 0o600 });
+  };
+  if (!existsSync(join(deps, 'astro'))) {
+    rmSync(deps, { recursive: true, force: true });
+    try {
+      copy();
+    } catch (error) {
+      // The image was built without the template's dependencies. The panel and
+      // every other plugin keep working; only site builds are unavailable, and
+      // they say why instead of taking the API down.
+      log.error({ err: error }, 'site build dependencies unavailable');
+      return {
+        ready: false,
+        reason:
+          'Die Abhängigkeiten der Website-Vorlage fehlen im Daten-Volume. ' +
+          'Sie werden beim nächsten Start aus dem Image kopiert.',
+      };
+    }
+  } else if (existsSync(fresh) && dependencyStamp(fresh) !== dependencyStamp(deps)) {
+    // A new image may bring newer dependency versions while the copy in the data
+    // volume is still the old one; `astro` alone is not evidence that it matches.
+    try {
+      rmSync(deps, { recursive: true, force: true });
+      copy();
+    } catch (error) {
+      log.warn({ err: error }, 'site build dependencies could not be refreshed');
+    }
+  }
+  return { ready: true, reason: '' };
+}
 
 /**
  * The build runs as a child of the API process, not in its own container. That
@@ -63,33 +195,26 @@ export function createSiteBuilds(runtime: Runtime): SiteBuilds {
   let running = false;
   let timer: NodeJS.Timeout | null = null;
   let closed = false;
+  // Set when the template's dependencies are missing or unusable: the worker
+  // then does nothing and says why instead of taking the API down.
+  let ready = true;
+  let readyReason = '';
+  let warnedUnready = false;
   // Tests build apps in-process; they must not sweep real data or spawn builds.
-  const enabled = runtime.ctx.config.env !== 'test' && process.env.SF_BUILD_WORKER !== '0';
+  // `SF_BUILD_WORKER=1` opts a single test back in, so the worker loop itself can
+  // be exercised without an event loop full of real `astro build` runs.
+  const enabled =
+    (runtime.ctx.config.env !== 'test' || process.env.SF_BUILD_WORKER === '1') &&
+    process.env.SF_BUILD_WORKER !== '0';
 
-  /**
-   * `tsconfck` walks up from the build directory to `/` looking for a
-   * `tsconfig.json`, and the permission model turns every unreadable `stat`
-   * into a hard error. A file at the root of the builds tree makes the walk stop
-   * before it reaches the data volume, so the read allowlist stays narrow.
-   */
   function prepareRoot(): void {
-    mkdirSync(buildsRoot, { recursive: true, mode: 0o700 });
-    // `tsconfck` walks up from every file it inspects and stops at the first
-    // `tsconfig.json` or `jsconfig.json`. Both must exist here, otherwise the
-    // walk continues past the builds root and the read allowlist refuses it.
-    for (const name of ['tsconfig.json', 'jsconfig.json']) {
-      const sentinel = join(buildsRoot, name);
-      if (!existsSync(sentinel)) writeFileSync(sentinel, '{}\n', { mode: 0o600 });
-    }
-    // Dependencies live under the builds root, not next to the template: tools
-    // resolve a module's real path and then walk upward for a `tsconfig.json`,
-    // and every step of that walk must stay inside the read allowlist.
-    const deps = join(buildsRoot, 'node_modules');
-    if (!existsSync(join(deps, 'astro'))) {
-      rmSync(deps, { recursive: true, force: true });
-      cpSync(join(templateDir, 'node_modules'), deps, { recursive: true });
-      writeFileSync(join(deps, 'tsconfig.json'), '{}\n', { mode: 0o600 });
-    }
+    const prepared = prepareBuildRoot({
+      buildsRoot,
+      templateDir,
+      log,
+    });
+    ready = prepared.ready;
+    readyReason = prepared.reason;
   }
 
   function sitePath(tenantId: string, buildId: string): string {
@@ -128,10 +253,12 @@ export function createSiteBuilds(runtime: Runtime): SiteBuilds {
       const row = database
         .prepare('select artifact_dir from web_build_artifacts where build_id = ?')
         .get(build.id) as { artifact_dir: string } | undefined;
-      if (row) {
-        rmSync(row.artifact_dir, { recursive: true, force: true });
-        database.prepare('delete from web_build_artifacts where build_id = ?').run(build.id);
-      }
+      if (row) rmSync(row.artifact_dir, { recursive: true, force: true });
+      database.prepare('delete from web_build_artifacts where build_id = ?').run(build.id);
+      // The build row goes too. It is not an audit object - the artifact is the
+      // product and it is reproducible - but leaving it behind would keep its
+      // design version undeletable and fill the database with rows nobody reads.
+      database.prepare("delete from web_builds where id = ? and status = 'ok'").run(build.id);
     }
   }
 
@@ -154,32 +281,37 @@ export function createSiteBuilds(runtime: Runtime): SiteBuilds {
       .run(timestamp);
   }
 
+  function forEachActiveTenant<T>(visit: (tenantId: string, database: Db) => T | null): T | null {
+    return scanActiveTenants(
+      runtime.ctx.tenants(),
+      (tenantId) => runtime.tenantDb(tenantId),
+      visit,
+      log,
+    );
+  }
+
   function findQueued(): { tenantId: string; build: BuildRow } | null {
-    for (const tenant of runtime.ctx.tenants()) {
-      const database = runtime.tenantDb(tenant.id);
+    return forEachActiveTenant((tenantId, database) => {
       const build = database
         .prepare(
           `select * from web_builds where status = 'queued'
             order by created_at asc, id asc limit 1`,
         )
         .get() as BuildRow | undefined;
-      if (build) return { tenantId: tenant.id, build };
-    }
-    return null;
+      return build ? { tenantId, build } : null;
+    });
   }
 
   function findQueuedJob(): { tenantId: string; job: JobRow } | null {
-    for (const tenant of runtime.ctx.tenants()) {
-      const database = runtime.tenantDb(tenant.id);
+    return forEachActiveTenant((tenantId, database) => {
       const job = database
         .prepare(
           `select * from web_ai_jobs where status = 'queued'
             order by created_at asc, id asc limit 1`,
         )
         .get() as JobRow | undefined;
-      if (job) return { tenantId: tenant.id, job };
-    }
-    return null;
+      return job ? { tenantId, job } : null;
+    });
   }
 
   function markRunning(database: Db, build: BuildRow): boolean {
@@ -264,14 +396,10 @@ export function createSiteBuilds(runtime: Runtime): SiteBuilds {
       return text.length > 0 ? text : body;
     };
 
-    // Frontmatter is written by hand, so quotes and newlines are neutralised:
-    // a title comes from the model and may contain either.
-    const quote = (value: string) => `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
-
     if (pages.length === 0) {
       writeFileSync(
         join(pagesDir, 'index.md'),
-        `---\ntitle: ${quote(site.name)}\norder: 0\n---\n\n${body}\n`,
+        `---\ntitle: ${quoteFrontmatter(site.name)}\norder: 0\n---\n\n${body}\n`,
         { mode: 0o600 },
       );
     }
@@ -282,7 +410,7 @@ export function createSiteBuilds(runtime: Runtime): SiteBuilds {
       mkdirSync(join(file, '..'), { recursive: true, mode: 0o700 });
       writeFileSync(
         file,
-        `---\ntitle: ${quote(page.title)}\norder: ${index + 1}\n---\n\n${bodyOf(page)}\n`,
+        `---\ntitle: ${quoteFrontmatter(page.title)}\norder: ${index + 1}\n---\n\n${bodyOf(page)}\n`,
         { mode: 0o600 },
       );
     });
@@ -390,6 +518,10 @@ export function createSiteBuilds(runtime: Runtime): SiteBuilds {
       try {
         child = spawn(process.execPath, args, {
           cwd: source,
+          // Own process group: Astro spawns esbuild and Rollup helpers, and
+          // killing only the parent leaves those children running with the
+          // build's memory and its write permission.
+          detached: true,
           env: {
             PATH: '/usr/local/bin:/usr/bin:/bin',
             HOME: root,
@@ -425,10 +557,26 @@ export function createSiteBuilds(runtime: Runtime): SiteBuilds {
       let timedOut = false;
       const limit = setTimeout(() => {
         timedOut = true;
-        child.kill('SIGKILL');
+        // A detached child leads its own group, so the negative pid reaches the
+        // esbuild and Rollup helpers too.
+        killTree(child, 'SIGKILL');
       }, timeoutMs);
 
       const settle = (code: number | null, signal: NodeJS.Signals | null) => {
+        // Kernel `onClose` hooks run LIFO, so the database handles this build
+        // writes to can already be closed when the child ends during a deploy.
+        // Nothing here is worth an uncaught exception, so the whole write path
+        // is guarded and a closed database only costs the row.
+        try {
+          settleRow(code, signal);
+        } catch (error) {
+          log.error({ err: error, buildId: build.id }, 'site build could not be settled');
+        } finally {
+          resolve();
+        }
+      };
+
+      const settleRow = (code: number | null, signal: NodeJS.Signals | null) => {
         clearTimeout(limit);
         children.delete(build.id);
         const durationMs = Date.now() - started;
@@ -441,7 +589,6 @@ export function createSiteBuilds(runtime: Runtime): SiteBuilds {
         if (cancelled) {
           // Cancel already wrote the row; only the files are left to clear.
           rmSync(root, { recursive: true, force: true });
-          resolve();
           return;
         }
         if (code === 0 && !timedOut) {
@@ -495,7 +642,6 @@ export function createSiteBuilds(runtime: Runtime): SiteBuilds {
           });
           rmSync(source, { recursive: true, force: true });
         }
-        resolve();
       };
 
       child.on('error', () => settle(null, null));
@@ -505,7 +651,14 @@ export function createSiteBuilds(runtime: Runtime): SiteBuilds {
 
   async function drain(): Promise<void> {
     if (running || closed) return;
+    if (!ready) {
+      // Keep polling instead of falling silent: an image that brings the missing
+      // dependencies must be enough, without waiting for the next restart.
+      schedule(1_000);
+      return;
+    }
     running = true;
+    let pending = false;
     try {
       // Builds first: a build is what a person is waiting for.
       for (;;) {
@@ -522,13 +675,14 @@ export function createSiteBuilds(runtime: Runtime): SiteBuilds {
         if (!nextJob) break;
         await runtime.runJob(nextJob.tenantId, nextJob.job);
       }
+      // Inside the guard on purpose: this used to sit after the `finally`, where a
+      // throwing lookup escaped `drain` and became an unhandled rejection that
+      // ended the API process.
+      if (!closed) pending = findQueued() !== null || findQueuedJob() !== null;
     } catch (error) {
       log.error({ err: error }, 'site build worker failed');
     } finally {
       running = false;
-    }
-    if (!closed) {
-      const pending = findQueued() !== null || findQueuedJob() !== null;
       if (pending) schedule(250);
     }
   }
@@ -537,21 +691,47 @@ export function createSiteBuilds(runtime: Runtime): SiteBuilds {
     if (closed || timer) return;
     timer = setTimeout(() => {
       timer = null;
-      void drain();
+      // `drain` catches its own work, but a rejection here would surface as an
+      // unhandled rejection and end the API process; a build is never worth that.
+      void drain().catch((error: unknown) => log.error({ err: error }, 'site worker run failed'));
     }, delayMs);
     timer.unref();
   }
 
   function kick(): void {
     if (!enabled || running || closed) return;
+    if (!ready) {
+      // One warning per process, then the poll from `drain` takes over: a queued
+      // build is not lost, it waits for a worker that can run it.
+      if (!warnedUnready) {
+        warnedUnready = true;
+        log.warn({ reason: readyReason }, 'site build requested without a usable worker');
+      }
+      schedule(1_000);
+      return;
+    }
     schedule(0);
+  }
+
+  /** Signals a build and the helpers it spawned, not just the parent process. */
+  function killTree(child: ChildProcess, signal: NodeJS.Signals): void {
+    if (child.pid === undefined) return;
+    try {
+      process.kill(-child.pid, signal);
+    } catch {
+      try {
+        child.kill(signal);
+      } catch {
+        // Already gone.
+      }
+    }
   }
 
   function cancel(buildId: string): boolean {
     const child = children.get(buildId);
     if (!child) return false;
-    child.kill('SIGTERM');
-    setTimeout(() => child.kill('SIGKILL'), 3_000).unref();
+    killTree(child, 'SIGTERM');
+    setTimeout(() => killTree(child, 'SIGKILL'), 3_000).unref();
     return true;
   }
 
@@ -575,8 +755,9 @@ export function createSiteBuilds(runtime: Runtime): SiteBuilds {
   }
 
   if (enabled) prepareRoot();
-  if (enabled) {
+  if (enabled && ready) {
     for (const tenant of runtime.ctx.tenants()) {
+      if (tenant.status !== 'active') continue;
       try {
         sweep(runtime.tenantDb(tenant.id));
       } catch (error) {
@@ -585,17 +766,58 @@ export function createSiteBuilds(runtime: Runtime): SiteBuilds {
     }
     schedule(1_000);
   }
+  if (enabled && !ready) log.warn({ reason: readyReason }, 'site build worker disabled');
+
+  function removeSiteFiles(tenantId: string, siteId: string): void {
+    const directories = new Set<string>();
+    try {
+      const database = runtime.tenantDb(tenantId);
+      const rows = database
+        .prepare('select artifact_dir from web_build_artifacts where site_id = ?')
+        .all(siteId) as Array<{ artifact_dir: string }>;
+      for (const row of rows) directories.add(row.artifact_dir);
+      const builds = database
+        .prepare('select id from web_builds where site_id = ?')
+        .all(siteId) as Array<{ id: string }>;
+      for (const build of builds) directories.add(sitePath(tenantId, build.id));
+    } catch (error) {
+      log.error({ err: error, tenantId, siteId }, 'site files could not be located');
+    }
+    // The site directory holds the per-build directories; removing it covers
+    // builds whose rows are already gone.
+    directories.add(join(buildsRoot, tenantId, siteId));
+    for (const directory of directories) {
+      // Only inside the builds root: a corrupted row must never delete anything else.
+      const relative = directory.slice(buildsRoot.length);
+      if (!directory.startsWith(buildsRoot) || relative.length === 0 || relative.includes('..')) {
+        log.error({ directory, siteId }, 'refused to remove a directory outside the build root');
+        continue;
+      }
+      try {
+        rmSync(directory, { recursive: true, force: true });
+      } catch (error) {
+        log.warn({ err: error, directory }, 'site files could not be removed');
+      }
+    }
+  }
 
   return {
     kick,
     cancel,
     artifactDir,
     artifactStats,
+    removeSiteFiles,
     async close() {
       closed = true;
       if (timer) clearTimeout(timer);
-      for (const child of children.values()) child.kill('SIGKILL');
+      const killing = [...children.values()];
       children.clear();
+      for (const child of killing) {
+        killTree(child, 'SIGKILL');
+        // The exit handler still runs and settles the row; it is guarded above,
+        // so this only has to avoid leaving a promise hanging.
+        child.removeAllListeners();
+      }
     },
   };
 }

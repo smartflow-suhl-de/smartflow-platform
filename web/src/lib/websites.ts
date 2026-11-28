@@ -79,3 +79,38 @@ export function designCssExcerpt(css: string, maxLines = 8): string {
   }
   return out.join('\n');
 }
+
+/**
+ * Whether the panel can offer a preview link.
+ *
+ * The API mints a preview for a finished build only, so the button that asks for
+ * one must not appear before there is something to look at.
+ */
+export function canPreview(build: { status: WebsiteBuildStatus } | null): boolean {
+  return build?.status === 'ok';
+}
+
+/**
+ * What the delivery address card says.
+ *
+ * A site has an address before it answers anything: it answers after an approval
+ * or a published release. Showing the address without that note invites a click
+ * on a 404 the panel caused.
+ */
+export function deliveryUrlState(site: { url: string | null }): 'ready' | 'missing' {
+  return site.url === null || site.url === '' ? 'missing' : 'ready';
+}
+
+/**
+ * One line per field error the API returned.
+ *
+ * `validation_failed` alone ("check the highlighted fields") throws away the
+ * measurement the server computed, such as "ink on paper has 1.31:1 instead of
+ * 12:1" — which is the only part that helps someone fix their spec.
+ */
+export function fieldIssues(fields: Record<string, string>): Array<{
+  field: string;
+  message: string;
+}> {
+  return Object.entries(fields).map(([field, message]) => ({ field, message }));
+}

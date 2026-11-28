@@ -20,6 +20,7 @@ import type {
   WebsiteListItem,
   WebsiteListResponse,
   WebsitePage,
+  WebsitePreviewLink,
   WebsiteSettings,
   WebsiteStatus,
   WebsiteSummary,
@@ -239,6 +240,9 @@ function parseWebsiteDetail(raw: unknown): WebsiteDetail {
     raw.open_approval == null ? null : (raw.open_approval as WebsiteDetail['open_approval']);
   return {
     ...site,
+    // A site without an address answers nothing yet; the panel says so instead of
+    // offering a dead link.
+    url: raw.url == null ? null : asString(raw.url, 'website.url'),
     client,
     pages_count: asNumber(raw.pages_count, 'website.pages_count'),
     last_build: raw.last_build == null ? null : parseWebsiteBuildSummary(raw.last_build),
@@ -411,6 +415,7 @@ function parsePublicApproval(raw: unknown): PublicApproval {
         }))
       : [],
     comment: asWebsiteNullableString(raw.comment, 'public.comment'),
+    preview_url: asWebsiteNullableString(raw.preview_url, 'public.preview_url'),
   };
 }
 
@@ -1481,6 +1486,22 @@ export const api = {
         body: input,
       }),
     );
+  },
+
+  async createWebsitePreview(
+    id: string,
+    input: { build_id?: string } = {},
+  ): Promise<WebsitePreviewLink> {
+    const raw = await requestJson(`/websites/${encodeURIComponent(id)}/preview`, {
+      method: 'POST',
+      body: input,
+    });
+    if (!isRecord(raw)) throw new ApiError(500, 'invalid_response', 'Invalid preview payload');
+    return {
+      build_id: asString(raw.build_id, 'preview.build_id'),
+      preview_url: asString(raw.preview_url, 'preview.preview_url'),
+      expires_at: asString(raw.expires_at, 'preview.expires_at'),
+    };
   },
 
   async publishWebsite(id: string, buildId: string): Promise<{ version: string }> {

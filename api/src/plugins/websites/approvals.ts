@@ -411,6 +411,10 @@ export function registerApprovals(runtime: Runtime, delivery: Delivery): void {
       publicHeaders(reply);
       publicGuard(request.params.tenantId, request.params.token, request.ip);
       const found = publicApproval(request.params.tenantId, request.params.token);
+      // The client has to judge the built page, not a list of routes. The site
+      // link carries the same approval token once; the site listener turns it
+      // into a cookie for that one site.
+      const siteUrl = delivery.publicUrl(found.site);
       return {
         site: {
           name: found.site.name,
@@ -423,6 +427,7 @@ export function registerApprovals(runtime: Runtime, delivery: Delivery): void {
         expires_at: found.approval.expires_at,
         pages: found.pages,
         comment: found.approval.comment,
+        preview_url: siteUrl ? `${siteUrl}?t=${encodeURIComponent(request.params.token)}` : null,
       };
     },
   );

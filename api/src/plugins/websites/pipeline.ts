@@ -20,7 +20,7 @@ import {
   tenantIdFromBody,
   type Runtime,
 } from './runtime.ts';
-import { latestDesignSpec } from './design-specs.ts';
+import { queueBuild, skipWhenActive } from './build-queue.ts';
 import type { SiteBuilds } from './build-worker.ts';
 
 export function registerPipeline(runtime: Runtime, builds: SiteBuilds): void {
@@ -72,49 +72,22 @@ export function registerPipeline(runtime: Runtime, builds: SiteBuilds): void {
     async (request, reply) => {
       const database = runtime.tenantDatabase(request);
       const site = requireSite(database, request.params.siteId);
-      const active = database
-        .prepare(
-          "select id from web_builds where site_id = ? and status in ('queued','running') limit 1",
-        )
-        .get(site.id) as { id: string } | undefined;
-      if (active) throw invalidState('A build for this website is already running.');
-
-      const requested = request.body.design_spec_id;
-      let designSpecId: string | null = null;
-      if (requested !== undefined) {
-        const row = database
-          .prepare('select id from web_design_specs where id = ? and site_id = ?')
-          .get(requested, site.id) as { id: string } | undefined;
-        if (!row) {
-          // A spec of another site is a 422 and not a 404: the caller sent a
-          // body that cannot be used, and the id must not reveal anything.
-          throw new FieldError({
-            design_spec_id: 'Diese Design-Version gehört nicht zu dieser Website.',
-          });
-        }
-        designSpecId = row.id;
-      } else {
-        designSpecId = latestDesignSpec(database, site.id)?.id ?? null;
-      }
-
-      const id = newId('bld');
-      database
-        .prepare(
-          `insert into web_builds (id, site_id, trigger, status, design_spec_id, created_at)
-           values (?, ?, ?, 'queued', ?, ?)`,
-        )
-        .run(
-          id,
-          site.id,
-          request.body.trigger ?? 'manual',
-          designSpecId,
-          runtime.now().toISOString(),
-        );
+      const build = queueBuild(database, {
+        siteId: site.id,
+        // The schema already restricts this to the two literals; the cast is the
+        // missing link between the JSON schema and the TypeScript type.
+        trigger: (request.body.trigger ?? 'manual') as 'manual' | 'ai',
+        ...(request.body.design_spec_id === undefined
+          ? {}
+          : { designSpecId: request.body.design_spec_id }),
+        now: runtime.now().toISOString(),
+        onActive: skipWhenActive,
+      });
       // The worker runs in this process, so queueing is enough: no poll interval
       // and no runner token are involved.
       builds.kick();
       reply.code(202);
-      return database.prepare('select * from web_builds where id = ?').get(id);
+      return build;
     },
   );
 

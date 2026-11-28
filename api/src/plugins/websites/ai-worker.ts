@@ -45,7 +45,12 @@ export function createAiWorker(runtime: Runtime): AiWorker {
     // is nothing new to deliver and nothing to rebuild.
   }
 
-  async function complete(job: JobRow, site: SiteRow, brief: Record<string, unknown>) {
+  async function complete(
+    tenantId: string,
+    job: JobRow,
+    site: SiteRow,
+    brief: Record<string, unknown>,
+  ) {
     const goal = typeof brief.goal === 'string' ? brief.goal : '';
     const tone = typeof brief.tone === 'string' ? brief.tone : '';
     const pages = Array.isArray(brief.pages)
@@ -74,7 +79,9 @@ export function createAiWorker(runtime: Runtime): AiWorker {
         ],
         responseFormat: { type: 'json_object' },
         maxTokens: Math.min(Number(brief.max_tokens) || 4_000, MAX_PLAN_TOKENS),
-        metadata: { tenantId: job.site_id, requestId: job.id },
+        // `tenantId` is what `llm_usage` is grouped by, so it must be the tenant
+        // and not the site; the site is a second fact in its own field.
+        metadata: { tenantId, requestId: job.id, siteId: job.site_id },
       },
     });
   }
@@ -106,11 +113,22 @@ export function createAiWorker(runtime: Runtime): AiWorker {
         .run(runtime.now().toISOString(), job.id);
       if (claimed.changes !== 1) return;
 
-      const response = await complete(
-        job,
-        site,
-        JSON.parse(job.brief_json) as Record<string, unknown>,
-      );
+      let response: { status: number; body: string };
+      try {
+        response = await complete(
+          tenantId,
+          job,
+          site,
+          JSON.parse(job.brief_json) as Record<string, unknown>,
+        );
+      } catch (error) {
+        // A thrown call (network, timeout, a plugin that is not reachable) must
+        // leave the job failed; otherwise it stays `running` forever and the
+        // worker run that awaits this rejects.
+        log.error({ err: error, jobId: job.id }, 'website plan call failed');
+        fail(database, job, 'Der KI-Dienst war nicht erreichbar.');
+        return;
+      }
       if (response.status !== 200) {
         let message = `Der KI-Dienst antwortete mit ${response.status}.`;
         try {

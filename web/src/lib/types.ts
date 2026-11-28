@@ -533,6 +533,8 @@ export interface WebsiteListItem extends Website {
 }
 
 export interface WebsiteDetail extends Website {
+  /** The delivery address, or null while the site has no reachable address yet. */
+  url: string | null;
   client: WebsiteClient | null;
   pages_count: number;
   last_build: WebsiteBuildSummary | null;
@@ -565,6 +567,13 @@ export interface WebsiteApproval {
 
 export interface WebsiteApprovalLink extends WebsiteApproval {
   url: string;
+}
+
+export interface WebsitePreviewLink {
+  build_id: string;
+  /** Opens the built page with the token; valid for two hours. */
+  preview_url: string;
+  expires_at: string;
 }
 
 export interface WebsiteSummary {
@@ -613,6 +622,8 @@ export interface PublicApproval {
   expires_at: string;
   pages: Array<{ route: string; title: string; origin: WebsitePageOrigin }>;
   comment: string | null;
+  /** The built page itself; opens with the same token, without an account. */
+  preview_url: string | null;
 }
 
 export interface AgentSourceInfo {

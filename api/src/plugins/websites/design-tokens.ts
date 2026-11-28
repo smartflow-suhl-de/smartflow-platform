@@ -202,6 +202,44 @@ export const specInvalid = (message: string, field: string): AppError =>
   specError('validation_failed', message, field);
 
 /**
+ * A CSS length as the design frontmatter writes it: a non-negative number with
+ * one of the units a design actually uses. Anything else — `calc()`, `url()`,
+ * a stray brace — is rejected rather than pasted into the site.
+ */
+const CSS_LENGTH = /^(?:0|(?:\d{1,3}(?:\.\d{1,3})?)(?:px|rem|em|%|vw|vh|ch))$/;
+
+export function assertCssLength(value: string, path: string, field: string): void {
+  if (!CSS_LENGTH.test(value.trim())) {
+    throw specInvalid(`"${path}" is not a plain CSS length (number plus unit).`, field);
+  }
+}
+
+/**
+ * A font family name: letters, digits, spaces and the punctuation real family
+ * names use (`system-ui`, `-apple-system`, `Bricolage Grotesque 2`). No `;`, no
+ * brace, no parenthesis — a list of these cannot leave its declaration.
+ */
+const FONT_FAMILY = /^[A-Za-z0-9_-][A-Za-z0-9 ._-]{0,60}$/;
+
+export function assertFontFamily(value: string, path: string, field: string): void {
+  const parts = value.split(',');
+  if (parts.length === 0 || parts.length > 8) {
+    throw specInvalid(`"${path}" is not a usable font family list.`, field);
+  }
+  for (const raw of parts) {
+    // A quoted family is what a multi-word name looks like in CSS, so the quotes
+    // are stripped before the name itself is judged.
+    const name = raw
+      .trim()
+      .replace(/^(['"])(.*)\1$/, '$2')
+      .trim();
+    if (!FONT_FAMILY.test(name)) {
+      throw specInvalid(`"${path}" contains a font name that is not a plain name.`, field);
+    }
+  }
+}
+
+/**
  * Reads the frontmatter of `DESIGN.md` into `dotted.path -> value`.
  *
  * The mapping is written by a design tool, so this is a tolerant reader and not
@@ -398,6 +436,13 @@ export function readDesignSpec(input: DesignSpecInput): DesignSpecResult {
   if (!rounded || !spacing) {
     throw specIncomplete('DESIGN.md must declare rounded.sm and spacing.md.', 'design_md');
   }
+  // These four values are pasted into the stylesheet of a delivered page, so
+  // they are validated as CSS values and not as free text: a stray `}` would
+  // otherwise let a spec inject arbitrary rules into a site a customer sees.
+  assertCssLength(rounded, 'rounded.sm', 'rounded');
+  assertCssLength(spacing, 'spacing.md', 'spacing');
+  assertFontFamily(body, 'typography.body.fontFamily', 'typography');
+  assertFontFamily(display, 'typography.display.fontFamily', 'typography');
 
   // Bundled font files are out of scope for this stage: a spec that names a
   // webfont is accepted, but the site must not fetch it.

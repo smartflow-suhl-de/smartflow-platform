@@ -1,4 +1,3 @@
-import { newId } from '../../kernel/ids.ts';
 import type { PluginContext } from '../../kernel/context.ts';
 import { manifest } from './manifest.ts';
 import { createRuntime } from './runtime.ts';
@@ -11,6 +10,8 @@ import { createSiteBuilds } from './build-worker.ts';
 import { createAiWorker } from './ai-worker.ts';
 import { createDelivery } from './delivery.ts';
 import type { SiteRow } from './store.ts';
+import { guarded } from './guarded.ts';
+import { queueAiBuild } from './build-queue.ts';
 
 /**
  * `websites` keeps the agency's portfolio in its own tenant database. The
@@ -232,7 +233,7 @@ export function register(ctx: PluginContext): void {
   const builds = createSiteBuilds(runtime);
   const delivery = createDelivery(runtime, builds);
 
-  registerSites(runtime, delivery);
+  registerSites(runtime, delivery, builds);
   registerPipeline(runtime, builds);
   registerApprovals(runtime, delivery);
   registerPreviews(runtime, delivery);
@@ -241,26 +242,34 @@ export function register(ctx: PluginContext): void {
   // A finished AI job leaves pages behind that nobody has built yet. Queueing
   // the build here is what turns a plan into a preview a client can open.
   runtime.onJobSettled = (tenantId, siteId) => {
-    const database = runtime.tenantDb(tenantId);
-    const active = database
-      .prepare("select id from web_builds where site_id = ? and status in ('queued','running')")
-      .get(siteId) as { id: string } | undefined;
-    if (active) return;
-    database
-      .prepare(
-        `insert into web_builds (id, site_id, trigger, status, created_at)
-         values (?, ?, 'ai', 'queued', ?)`,
-      )
-      .run(newId('bld'), siteId, runtime.now().toISOString());
-    builds.kick();
+    guarded(
+      `job settled ${siteId}`,
+      () => {
+        // The same function the manual route uses, so an AI build carries the
+        // same design pin; without it it rendered the template palette and the
+        // site lost its design on the next publish.
+        const queued = queueAiBuild(runtime.tenantDb(tenantId), {
+          siteId,
+          now: runtime.now().toISOString(),
+        });
+        if (queued) builds.kick();
+      },
+      runtime.log,
+    );
   };
   // A site that was just published or had its target changed needs its listener
   // on the right interface; a build alone does not move it.
   runtime.onBuildSettled = (tenantId, siteId) => {
-    const database = runtime.tenantDb(tenantId);
-    const site = database.prepare('select * from web_sites where id = ?').get(siteId) as
-      SiteRow | undefined;
-    if (site) delivery.ensure(tenantId, site);
+    guarded(
+      `build settled ${siteId}`,
+      () => {
+        const database = runtime.tenantDb(tenantId);
+        const site = database.prepare('select * from web_sites where id = ?').get(siteId) as
+          SiteRow | undefined;
+        if (site) delivery.ensure(tenantId, site);
+      },
+      runtime.log,
+    );
   };
 
   // Listeners first, then the queue: a build that was queued before the restart

@@ -397,10 +397,18 @@ test('a build must be finished and approved before it can go live', async (t) =>
     url: `/api/v1/public/websites/${session.tenantId}/approvals/${token}`,
   });
   assert.equal(publicView.statusCode, 200, publicView.payload);
-  const view = publicView.json() as { site: { name: string }; state: string; pages: unknown[] };
+  const view = publicView.json() as {
+    site: { name: string };
+    state: string;
+    pages: unknown[];
+    preview_url: string | null;
+  };
   assert.equal(view.site.name, 'Hotel Zum Anker');
   assert.equal(view.state, 'open');
   assert.ok(Array.isArray(view.pages));
+  // The client has to judge the built page, not a list of routes. Delivery is
+  // off in tests, so the field exists but is honestly null rather than a dead URL.
+  assert.ok('preview_url' in view, 'the approval page needs the built page');
 
   const decision = await session.ctx.app.inject({
     method: 'POST',
@@ -1046,4 +1054,25 @@ test('a tenant_admin of another tenant never sees websites of the chosen tenant'
   const opItems = (opList.json() as { items: { id: string }[] }).items;
   assert.equal(opItems.length, 1);
   assert.equal(opItems[0]!.id, siteB.id);
+});
+
+test('creating a site takes no delivery port and promises no address', async (t) => {
+  const session = await setup(t);
+  const created = await createSite(session, session.admin);
+  // One port range of 20 is shared by every tenant, and only deleting a site
+  // frees a slot again. A draft that is nothing but a row would take one of them
+  // for free, and any employee could exhaust the range for all tenants by
+  // creating empty websites.
+  assert.equal((created as { url?: unknown }).url, null);
+  const detail = await inject(session, session.admin, 'GET', `/api/v1/websites/${created.id}`);
+  assert.equal(detail.statusCode, 200, detail.payload);
+  const body = detail.json() as { url: string | null; internal_port?: number | null };
+  assert.equal(body.url, null, 'a draft has no address to advertise yet');
+  assert.equal(body.internal_port ?? null, null, 'no port before the first build');
+
+  // The same site keeps answering without one.
+  const list = await inject(session, session.admin, 'GET', '/api/v1/websites');
+  assert.equal(list.statusCode, 200, list.payload);
+  const items = (list.json() as { items: Array<{ id: string; url: string | null }> }).items;
+  assert.equal(items.find((item) => item.id === created.id)?.url ?? null, null);
 });

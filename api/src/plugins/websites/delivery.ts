@@ -1,5 +1,5 @@
 import { createServer, type Server } from 'node:http';
-import { readFileSync, statSync } from 'node:fs';
+import { createReadStream, realpathSync, statSync } from 'node:fs';
 import { extname, join, resolve, sep } from 'node:path';
 import { hashToken } from '../../kernel/crypto.ts';
 import type { Db } from '../../kernel/db.ts';
@@ -28,7 +28,78 @@ export interface Delivery {
   allocatePort(database: Db, siteId: string): number | null;
 }
 
-const PREVIEW_COOKIE = 'sf_preview';
+/**
+ * One cookie name per site. A cookie is bound to a host, and every site has its
+ * own port but the same host, so a single `sf_preview` would make a preview of
+ * one site overwrite the preview of another.
+ */
+export const previewCookie = (siteId: string): string =>
+  `sf_preview_${siteId.replace(/[^a-zA-Z0-9_]/g, '')}`;
+
+/**
+ * The file a request path names inside a build's artifact directory.
+ *
+ * A path check alone is not enough: a symlink in the artifact directory can point
+ * anywhere on the host and would otherwise be followed by the read stream. So the
+ * real path of the target *and* of the root decide, after the plain check has
+ * already refused traversal.
+ */
+export function resolveArtifactFile(root: string, pathname: string): string | null {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return null;
+  }
+  if (decoded.includes('\0') || decoded.includes('\\')) return null;
+  const relative = decoded.replace(/^\/+/, '');
+  const inside = (candidate: string, base: string): boolean =>
+    candidate === base || candidate.startsWith(base.endsWith(sep) ? base : base + sep);
+  let target = resolve(root, relative);
+  if (!inside(target, root)) return null;
+  try {
+    // A path check alone is not enough: a symlink inside the artifact
+    // directory can point anywhere on the host and would be followed by
+    // `createReadStream`. The real path of both sides is what decides.
+    const realRoot = realpathSync(root);
+    if (statSync(target).isDirectory()) target = join(target, 'index.html');
+    const real = realpathSync(target);
+    if (!inside(real, realRoot)) return null;
+    if (!statSync(real).isFile()) return null;
+    target = real;
+  } catch {
+    return null;
+  }
+  return target;
+}
+
+/**
+ * Every port a website already claims, across all tenant databases.
+ *
+ * Two things must not happen here: a suspended tenant's closed database must not
+ * be opened (asking throws `tenant_suspended`, and the caller would then report
+ * a 403 for a healthy tenant), and a database that throws anyway must not end the
+ * scan. Both are the same mistake seen from two sides.
+ */
+export function collectUsedPorts(
+  tenants: ReadonlyArray<{ id: string; status: string }>,
+  openDatabase: (tenantId: string) => Db,
+  log: { error(bindings: Record<string, unknown>, message: string): void },
+): Set<number> {
+  const used = new Set<number>();
+  for (const tenant of tenants) {
+    if (tenant.status !== 'active') continue;
+    try {
+      const rows = openDatabase(tenant.id)
+        .prepare('select internal_port from web_sites where internal_port is not null')
+        .all() as Array<{ internal_port: number }>;
+      for (const row of rows) used.add(row.internal_port);
+    } catch (error) {
+      log.error({ err: error, tenantId: tenant.id }, 'port scan skipped a tenant');
+    }
+  }
+  return used;
+}
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -118,16 +189,13 @@ export function createDelivery(runtime: Runtime, builds: SiteBuilds): Delivery {
 
   function allocatePort(database: Db, siteId: string): number | null {
     if (!sites.enabled) return null;
-    // One port range for the whole platform: every site in every database
-    // claims a port, so two tenants can never be handed the same one.
-    const used = new Set<number>();
-    for (const tenant of runtime.ctx.tenants()) {
-      const rows = runtime
-        .tenantDb(tenant.id)
-        .prepare('select internal_port from web_sites where internal_port is not null')
-        .all() as Array<{ internal_port: number }>;
-      for (const row of rows) used.add(row.internal_port);
-    }
+    // One port range for the whole platform: every site in every database claims
+    // a port, so two tenants can never be handed the same one.
+    const used = collectUsedPorts(
+      runtime.ctx.tenants(),
+      (tenantId) => runtime.tenantDb(tenantId),
+      runtime.log,
+    );
     for (let index = 0; index < sites.portCount; index += 1) {
       const candidate = sites.portBase + index;
       if (!used.has(candidate)) {
@@ -211,25 +279,7 @@ main{max-width:34rem;padding:2rem}code{font-family:ui-monospace,monospace;font-s
 </head><body><main><h1>${title}</h1><p>${text}</p></main></body></html>`;
   }
 
-  function resolveFile(root: string, pathname: string): string | null {
-    let decoded: string;
-    try {
-      decoded = decodeURIComponent(pathname);
-    } catch {
-      return null;
-    }
-    if (decoded.includes('\0') || decoded.includes('\\')) return null;
-    const relative = decoded.replace(/^\/+/, '');
-    let target = resolve(root, relative);
-    if (target !== root && !target.startsWith(root + sep)) return null;
-    try {
-      if (statSync(target).isDirectory()) target = join(target, 'index.html');
-      if (!statSync(target).isFile()) return null;
-    } catch {
-      return null;
-    }
-    return target;
-  }
+  const resolveFile = resolveArtifactFile;
 
   function handle(
     tenantId: string,
@@ -250,7 +300,7 @@ main{max-width:34rem;padding:2rem}code{font-family:ui-monospace,monospace;font-s
 
       const url = new URL(request.url ?? '/', 'http://site.invalid');
       const token = url.searchParams.get('t');
-      let previewToken = readCookie(request.headers.cookie, PREVIEW_COOKIE);
+      let previewToken = readCookie(request.headers.cookie, previewCookie(site.id));
 
       if (token !== null && token.length >= 16) {
         const grant = tokenGrant(database, site.id, token);
@@ -262,7 +312,7 @@ main{max-width:34rem;padding:2rem}code{font-family:ui-monospace,monospace;font-s
           const secure = origin?.secure ? '; Secure' : '';
           response.setHeader(
             'set-cookie',
-            `${PREVIEW_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure}`,
+            `${previewCookie(site.id)}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure}`,
           );
           previewToken = token;
           url.searchParams.delete('t');
@@ -305,14 +355,17 @@ main{max-width:34rem;padding:2rem}code{font-family:ui-monospace,monospace;font-s
         return;
       }
 
-      const body = readFileSync(file);
       const extension = extname(file).toLowerCase();
       const isHtml = extension === '.html';
       const isPreview = previewToken !== null;
       const immutable = url.pathname.startsWith('/_astro/') && !isPreview;
+      // `stat` for the length and a stream for the bytes: the API process shares
+      // its event loop with the panel, and reading a large artifact into memory
+      // on every request would stall every other request with it.
+      const size = statSync(file).size;
       response.writeHead(200, {
         'content-type': MIME[extension] ?? 'application/octet-stream',
-        'content-length': String(body.byteLength),
+        'content-length': String(size),
         ...SECURITY_HEADERS,
         'cache-control': isPreview
           ? 'no-store'
@@ -322,7 +375,17 @@ main{max-width:34rem;padding:2rem}code{font-family:ui-monospace,monospace;font-s
               ? 'no-cache'
               : 'public, max-age=3600',
       });
-      response.end(request.method === 'HEAD' ? undefined : body);
+      if (request.method === 'HEAD') {
+        response.end();
+        return;
+      }
+      const stream = createReadStream(file);
+      stream.on('error', (error) => {
+        runtime.log.error({ err: error, siteId, file }, 'site asset stream failed');
+        // The headers are already out; the only honest end is a closed response.
+        response.destroy();
+      });
+      stream.pipe(response);
     } catch (error) {
       runtime.log.error({ err: error, siteId }, 'site request failed');
       send(response, 500, page('Fehler', 'Die Seite konnte nicht geladen werden.'), {
@@ -341,7 +404,12 @@ main{max-width:34rem;padding:2rem}code{font-family:ui-monospace,monospace;font-s
       handle(tenantId, site.id, request, response),
     );
     server.on('error', (error) => {
+      // A port that cannot be bound must not leave a dead entry behind: `ensure`
+      // would see the same port and return early, and the site would stay dark
+      // until the process restarts while the panel keeps showing its URL.
       runtime.log.error({ err: error, port, siteId: site.id }, 'site listener failed');
+      if (listeners.get(site.id)?.server === server) listeners.delete(site.id);
+      server.close();
     });
     server.listen(port, host);
     listeners.set(site.id, { server, port, host, tenantId, siteId: site.id });
@@ -355,8 +423,21 @@ main{max-width:34rem;padding:2rem}code{font-family:ui-monospace,monospace;font-s
     listeners.delete(siteId);
   }
 
+  /**
+   * A port is a scarce, global resource: the range is shared by every tenant and
+   * only freed when a site is deleted. A `static` site is delivered as files and
+   * never reachable through `tailscale serve`, so it must not consume one.
+   *
+   * A draft does keep its port: the preview link is the first thing anyone opens
+   * after creating a site, and it must not wait for a first build.
+   */
+  function wantsPort(site: SiteRow): boolean {
+    return deployTargetOf(site) === 'tailscale';
+  }
+
   function ensure(tenantId: string, site: SiteRow): SiteRow {
     if (!sites.enabled) return site;
+    if (!wantsPort(site)) return site;
     let current = site;
     if (current.internal_port === null) {
       const database = runtime.tenantDb(tenantId);
