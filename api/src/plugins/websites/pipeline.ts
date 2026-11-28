@@ -14,11 +14,13 @@ import {
 import {
   MAX_JOB_GOAL,
   MAX_PAGES_PER_JOB,
+  errorSchema,
   optionalText,
   parseLimit,
   tenantIdFromBody,
   type Runtime,
 } from './runtime.ts';
+import { latestDesignSpec } from './design-specs.ts';
 import type { SiteBuilds } from './build-worker.ts';
 
 export function registerPipeline(runtime: Runtime, builds: SiteBuilds): void {
@@ -45,7 +47,10 @@ export function registerPipeline(runtime: Runtime, builds: SiteBuilds): void {
     },
   );
 
-  runtime.app.post<{ Params: { siteId: string }; Body: { trigger?: string } }>(
+  runtime.app.post<{
+    Params: { siteId: string };
+    Body: { trigger?: string; design_spec_id?: string };
+  }>(
     '/websites/:siteId/builds',
     {
       preHandler: runtime.app.requireRole('tenant_admin', 'employee', 'operator'),
@@ -54,8 +59,14 @@ export function registerPipeline(runtime: Runtime, builds: SiteBuilds): void {
         body: {
           type: 'object',
           additionalProperties: false,
-          properties: { trigger: { type: 'string', enum: ['manual', 'ai'] } },
+          properties: {
+            trigger: { type: 'string', enum: ['manual', 'ai'] },
+            // Pins the build to one design version; without it the build uses
+            // the newest spec or, if the site has none, the plain template.
+            design_spec_id: { type: 'string', maxLength: 64 },
+          },
         },
+        response: { 422: errorSchema },
       },
     },
     async (request, reply) => {
@@ -68,13 +79,37 @@ export function registerPipeline(runtime: Runtime, builds: SiteBuilds): void {
         .get(site.id) as { id: string } | undefined;
       if (active) throw invalidState('A build for this website is already running.');
 
+      const requested = request.body.design_spec_id;
+      let designSpecId: string | null = null;
+      if (requested !== undefined) {
+        const row = database
+          .prepare('select id from web_design_specs where id = ? and site_id = ?')
+          .get(requested, site.id) as { id: string } | undefined;
+        if (!row) {
+          // A spec of another site is a 422 and not a 404: the caller sent a
+          // body that cannot be used, and the id must not reveal anything.
+          throw new FieldError({
+            design_spec_id: 'Diese Design-Version gehört nicht zu dieser Website.',
+          });
+        }
+        designSpecId = row.id;
+      } else {
+        designSpecId = latestDesignSpec(database, site.id)?.id ?? null;
+      }
+
       const id = newId('bld');
       database
         .prepare(
-          `insert into web_builds (id, site_id, trigger, status, created_at)
-           values (?, ?, ?, 'queued', ?)`,
+          `insert into web_builds (id, site_id, trigger, status, design_spec_id, created_at)
+           values (?, ?, ?, 'queued', ?, ?)`,
         )
-        .run(id, site.id, request.body.trigger ?? 'manual', runtime.now().toISOString());
+        .run(
+          id,
+          site.id,
+          request.body.trigger ?? 'manual',
+          designSpecId,
+          runtime.now().toISOString(),
+        );
       // The worker runs in this process, so queueing is enough: no poll interval
       // and no runner token are involved.
       builds.kick();

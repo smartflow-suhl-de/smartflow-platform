@@ -1152,6 +1152,106 @@ input:-webkit-autofill:active {
   text-wrap: pretty;
 }
 
+/* --- Website design card ------------------------------------------------ */
+
+.sf-design-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-lg);
+}
+
+/* A spec is code, so it is shown and edited in a monospace field that wraps. */
+.sf-textarea {
+  height: auto;
+  min-height: 84px;
+  padding: var(--spacing-sm) var(--spacing-md);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+  white-space: pre;
+  overflow-wrap: normal;
+  overflow-x: auto;
+}
+
+.sf-design-problems {
+  margin: var(--spacing-sm) 0 0;
+  padding-left: 18px;
+  font-size: 13px;
+  color: var(--color-ink-soft);
+}
+
+.sf-design-selected {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-md);
+  margin-top: var(--spacing-lg);
+}
+
+.sf-design-path {
+  margin: var(--spacing-sm) 0 0;
+  font-size: 11px;
+  color: var(--color-ink-muted);
+}
+
+.sf-design-code {
+  margin: var(--spacing-sm) 0 0;
+  padding: var(--spacing-md);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-sm);
+  background: var(--color-paper);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.6;
+  overflow-x: auto;
+}
+
+.sf-design-versions {
+  margin-top: var(--spacing-lg);
+  border-top: 1px solid var(--color-line);
+  padding-top: var(--spacing-md);
+}
+
+.sf-design-version-list {
+  margin: var(--spacing-sm) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sf-design-version-row {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  border-bottom: 1px solid var(--color-line);
+}
+
+.sf-design-version-row:last-child {
+  border-bottom: 0;
+}
+
+.sf-design-version-open {
+  flex: 1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-md);
+  padding: var(--spacing-sm) 0;
+  border: 0;
+  background: none;
+  color: var(--color-ink);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sf-design-version-open:hover {
+  color: var(--color-cobalt);
+}
+
+.sf-design-version-open:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .sf-card-foot {
   display: flex;
   flex-wrap: wrap;

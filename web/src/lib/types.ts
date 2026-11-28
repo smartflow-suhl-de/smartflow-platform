@@ -424,10 +424,63 @@ export interface WebsiteClient {
   updated_at: string;
 }
 
+/** Where a design version came from; `builtin` is the template's own palette. */
+export type WebsiteDesignSource = 'upload' | 'designer' | 'builtin';
+
+export interface WebsiteDesignSpecSummary {
+  id: string;
+  site_id: string;
+  version: string;
+  source: WebsiteDesignSource;
+  created_by: string;
+  created_at: string;
+  problems: string[];
+}
+
+export interface WebsiteDesignSpec extends WebsiteDesignSpecSummary {
+  product_md: string;
+  design_md: string;
+  design_json: string;
+  tokens: { light: Record<string, string>; dark: Record<string, string> };
+}
+
+export interface WebsiteDesignSpecList {
+  items: WebsiteDesignSpecSummary[];
+  latest: WebsiteDesignSpecSummary | null;
+}
+
+export interface WebsiteDesignFile {
+  path: string;
+  content: string;
+}
+
+/** What the panel sends: the three files, unchanged. */
+export interface WebsiteDesignSpecInput {
+  product_md: string;
+  design_md: string;
+  design_json: string;
+  source?: 'upload' | 'designer';
+}
+
+/** One palette, as the design card shows it next to the CSS excerpt. */
+export interface WebsiteDesignTokens {
+  light: Record<string, string>;
+  dark: Record<string, string>;
+}
+
+export interface WebsiteDesignCheck {
+  ok: boolean;
+  problems: string[];
+  tokens: WebsiteDesignTokens;
+  typography: { body: string; display: string };
+}
+
 export interface WebsiteBuild {
   id: string;
   site_id: string;
   trigger: string;
+  /** The design version this build renders; `null` for the plain template. */
+  design_spec_id: string | null;
   status: WebsiteBuildStatus;
   duration_ms: number | null;
   error_file: string | null;

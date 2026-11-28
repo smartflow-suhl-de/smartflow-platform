@@ -2,6 +2,9 @@
 import { render } from 'astro:content';
 import Site from '../layouts/Site.astro';
 import site from '../../content/site.json';
+// Labels come from the design version: the copy of a website stays in its
+// pages, a design only decides how it is introduced.
+import design from '../../content/design.json';
 import { hrefOf, loadPages, navOf } from '../lib/pages';
 
 const pages = await loadPages();
@@ -12,7 +15,7 @@ const Home = content?.Content ?? null;
 ---
 
 <Site title={site.name} siteName={site.name} nav={navOf(pages)} current="/">
-  <p class="kicker">Startseite</p>
+  <p class="kicker">{design.kicker}</p>
   <h1>{home?.data.title ?? site.name}</h1>
   {
     Home ? (

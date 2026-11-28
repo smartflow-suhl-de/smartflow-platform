@@ -1,37 +1,14 @@
+/*
+ * Layout only. Colours, typography and corner radius come from `design.css`,
+ * which the build writes from the website's design version — or from the
+ * template's own palette when the website has none. The four values kept here
+ * are layout constants: a design may change how a site looks, not how wide its
+ * body text runs.
+ */
 :root {
-  --paper: #f2efe7;
-  --paper-raised: #faf8f2;
-  --surface: #ffffff;
-  --ink: #12161a;
-  --ink-soft: #454c52;
-  --ink-muted: #5f676d;
-  --line: #ddd7c8;
-  --line-strong: #b9b2a0;
-  --cobalt: #1e3bff;
-  --cobalt-deep: #1428b8;
-  --signal: #ff5a1f;
-  --radius: 3px;
-  --display: 'Bricolage Grotesque', system-ui, sans-serif;
-  --body: 'Schibsted Grotesk', system-ui, sans-serif;
   --mono: 'Martian Mono', ui-monospace, monospace;
   --measure: 62ch;
   --gutter: clamp(20px, 5vw, 56px);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --paper: #0d1013;
-    --paper-raised: #14181c;
-    --surface: #171c21;
-    --ink: #eef0ea;
-    --ink-soft: #b5bcc2;
-    --ink-muted: #98a1a8;
-    --line: #262c31;
-    --line-strong: #3b434a;
-    --cobalt: #6d84ff;
-    --cobalt-deep: #4b62ff;
-    --signal: #ff7a45;
-  }
 }
 
 *,

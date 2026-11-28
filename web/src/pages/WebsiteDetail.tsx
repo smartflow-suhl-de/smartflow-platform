@@ -18,6 +18,7 @@ import {
   siteStatusTone,
 } from '../lib/websites';
 import { navigate } from '../lib/router';
+import { WebsiteDesignCard } from './WebsiteDesignCard';
 import type {
   Role,
   WebsiteApproval,
@@ -469,6 +470,14 @@ export function WebsiteDetailPage({ siteId, role, locale, messages }: WebsiteDet
               </p>
             </div>
           </Card>
+
+          <WebsiteDesignCard
+            siteId={siteId}
+            role={role}
+            locale={locale}
+            messages={messages}
+            onBuildQueued={load}
+          />
 
           <Card>
             <CardHeader title={messages.websites.aiTitle} meta={messages.websites.aiHint} />

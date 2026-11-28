@@ -53,3 +53,29 @@ export function canPublish(
   if (options.requireApproval === false) return true;
   return buildApproved(build, approvals);
 }
+
+/**
+ * Who may change a design. A design decides how a customer's site looks, so it
+ * belongs to the people who own that decision; the server enforces the same
+ * rule, this is only what the panel offers.
+ */
+export function canEditDesign(role: string): boolean {
+  return role === 'tenant_admin' || role === 'operator';
+}
+
+/**
+ * The visible part of a generated stylesheet: the light-mode custom properties.
+ * The excerpt is what the panel shows under "Erzeugte Dateien", and it must be
+ * short — the dark-mode block is the same decision twice.
+ */
+export function designCssExcerpt(css: string, maxLines = 8): string {
+  const lines = css.split(/\r?\n/);
+  const start = lines.findIndex((line) => line.trim() === ':root {');
+  if (start === -1) return '';
+  const out: string[] = [];
+  for (const line of lines.slice(start, start + maxLines + 1)) {
+    out.push(line);
+    if (out.length > 1 && line.trim() === '}') break;
+  }
+  return out.join('\n');
+}

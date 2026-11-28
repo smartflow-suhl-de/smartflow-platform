@@ -6,6 +6,7 @@ import { registerSites } from './sites.ts';
 import { registerPipeline } from './pipeline.ts';
 import { registerApprovals } from './approvals.ts';
 import { registerPreviews } from './previews.ts';
+import { registerDesignSpecs } from './design-specs.ts';
 import { createSiteBuilds } from './build-worker.ts';
 import { createAiWorker } from './ai-worker.ts';
 import { createDelivery } from './delivery.ts';
@@ -194,6 +195,35 @@ export function register(ctx: PluginContext): void {
         `);
       },
     },
+    {
+      version: 5,
+      up(database) {
+        // A design spec is the immutable input of a build: a row is written
+        // once and never edited, so a released build always says which design
+        // it was built from. Deleting a spec is therefore a row delete, and the
+        // build keeps `design_spec_id = null` instead of losing the build.
+        database.exec(`
+          create table web_design_specs (
+            id text primary key,
+            site_id text not null references web_sites(id) on delete cascade,
+            version text not null,
+            product_md text not null,
+            design_md text not null,
+            design_json text not null,
+            tokens_json text not null,
+            problems_json text not null default '[]',
+            source text not null check (source in ('upload','designer','builtin')),
+            created_by text not null,
+            created_at text not null
+          );
+          create unique index web_design_specs_version on web_design_specs(site_id, version);
+          create index web_design_specs_site on web_design_specs(site_id, created_at, id);
+
+          alter table web_builds add column design_spec_id text
+            references web_design_specs(id) on delete set null;
+        `);
+      },
+    },
   ]);
 
   const runtime = createRuntime(ctx);
@@ -206,6 +236,7 @@ export function register(ctx: PluginContext): void {
   registerPipeline(runtime, builds);
   registerApprovals(runtime, delivery);
   registerPreviews(runtime, delivery);
+  registerDesignSpecs(runtime);
 
   // A finished AI job leaves pages behind that nobody has built yet. Queueing
   // the build here is what turns a plan into a preview a client can open.

@@ -14,8 +14,15 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import type { Db } from '../../kernel/db.ts';
-import type { BuildRow, JobRow, SiteRow } from './store.ts';
+import type { BuildRow, DesignSpecRow, JobRow, SiteRow } from './store.ts';
 import type { Runtime } from './runtime.ts';
+import { readDesignSpec, type DesignSpecResult } from './design-tokens.ts';
+import {
+  DESIGN_CONTENT_PATH,
+  DESIGN_CSS_PATH,
+  DESIGN_JSON_PATH,
+  buildDesignOverlay,
+} from './design-generator.ts';
 
 /** Site builds, artifact retention and the process that runs one Astro build. */
 export interface SiteBuilds {
@@ -286,6 +293,14 @@ export function createSiteBuilds(runtime: Runtime): SiteBuilds {
     );
   }
 
+  function specOfRow(row: DesignSpecRow): DesignSpecResult {
+    return readDesignSpec({
+      product_md: row.product_md,
+      design_md: row.design_md,
+      design_json: row.design_json,
+    });
+  }
+
   function prepareSource(tenantId: string, build: BuildRow, site: SiteRow, database: Db): string {
     const root = sitePath(tenantId, build.id);
     const source = join(root, 'src');
@@ -299,8 +314,37 @@ export function createSiteBuilds(runtime: Runtime): SiteBuilds {
     // `npm ci`, so it needs no registry and no network.
     symlinkSync(join(buildsRoot, 'node_modules'), join(source, 'node_modules'), 'dir');
     writeContent(source, site, database);
+    writeDesign(source, build, database);
     mkdirSync(join(root, 'tmp'), { recursive: true, mode: 0o700 });
     return source;
+  }
+
+  /**
+   * Writes the three design files. A build pinned to a spec renders that
+   * design; a build without one gets the template's own palette, byte for byte
+   * the CSS the template shipped before design specs existed.
+   */
+  function writeDesign(target: string, build: BuildRow, database: Db): void {
+    const row = build.design_spec_id
+      ? (database
+          .prepare('select * from web_design_specs where id = ?')
+          .get(build.design_spec_id) as DesignSpecRow | undefined)
+      : undefined;
+    // A pinned version that vanished is a broken build, not a silent fallback:
+    // the person who queued it asked for that design.
+    if (build.design_spec_id && !row) {
+      throw new Error(`Design-Version ${build.design_spec_id} fehlt.`);
+    }
+    const overlay = buildDesignOverlay(row ? specOfRow(row) : null);
+    for (const [path, content] of [
+      [DESIGN_CSS_PATH, overlay.css],
+      [DESIGN_JSON_PATH, overlay.designJson],
+      [DESIGN_CONTENT_PATH, overlay.contentJson],
+    ] as const) {
+      const file = join(target, ...path);
+      mkdirSync(join(file, '..'), { recursive: true, mode: 0o700 });
+      writeFileSync(file, content, { mode: 0o600 });
+    }
   }
 
   function runBuild(tenantId: string, database: Db, build: BuildRow): Promise<void> {

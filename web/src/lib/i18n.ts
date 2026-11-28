@@ -4,6 +4,7 @@ import type {
   TenantStatus,
   WebsiteApprovalState,
   WebsiteBuildStatus,
+  WebsiteDesignSource,
   WebsitePageOrigin,
   WebsiteStatus,
 } from './types';
@@ -683,6 +684,36 @@ export interface Messages {
     aiQueued: string;
     aiBudget: string;
     aiRunnerNote: string;
+    designTitle: string;
+    designHint: string;
+    designEmpty: string;
+    designProductLabel: string;
+    designMdLabel: string;
+    designJsonLabel: string;
+    designValidate: string;
+    designValidating: string;
+    designSave: string;
+    designSaving: string;
+    designValid: (count: number) => string;
+    designProblems: string;
+    designVersion: (version: string) => string;
+    designSourceLabels: Record<WebsiteDesignSource, string>;
+    designCreated: (version: string) => string;
+    designBuild: string;
+    designBuilding: string;
+    designBuildQueued: (version: string) => string;
+    designExamples: string;
+    designExamplesCreated: (count: number) => string;
+    designExamplesNone: string;
+    designFiles: string;
+    designFilesHint: string;
+    designDelete: string;
+    designDeleteTitle: (version: string) => string;
+    designDeleteBody: string;
+    designDeleteBlocked: string;
+    designVersions: string;
+    designVersionsEmpty: string;
+    designChars: (chars: number, max: number) => string;
     deleteAction: string;
     deleteTitle: (name: string) => string;
     deleteBody: string;
@@ -1432,6 +1463,39 @@ const DE: Messages = {
     aiBudget: 'Das Monatsbudget für KI-Läufe ist ausgeschöpft.',
     aiRunnerNote:
       'Der Auftrag liegt in der Warteschlange, bis ein Runner ihn abholt — die Plattform selbst ruft kein Modell auf.',
+    designTitle: 'Design',
+    designHint:
+      'Die drei Dateien einer Impeccable-Vorlage: PRODUCT.md, DESIGN.md und .impeccable/design.json. Die Vorlage wird unverändert gespeichert, jeder Build schreibt daraus Farben, Typografie und Kantenradius.',
+    designEmpty:
+      'Noch keine Design-Version. Fügen Sie die drei Dateien ein und prüfen Sie sie, bevor Sie speichern.',
+    designProductLabel: 'PRODUCT.md',
+    designMdLabel: 'DESIGN.md',
+    designJsonLabel: '.impeccable/design.json',
+    designValidate: 'Prüfen',
+    designValidating: 'Wird geprüft …',
+    designSave: 'Als Version speichern',
+    designSaving: 'Wird gespeichert …',
+    designValid: (count) => `Vorlage gültig — ${count} Farbtoken je Modus, Kontrast geprüft.`,
+    designProblems: 'Hinweise',
+    designVersion: (version) => `Version ${version}`,
+    designSourceLabels: { upload: 'Eingespielt', designer: 'Design-Agent', builtin: 'Vorlage' },
+    designCreated: (version) => `Version ${version} gespeichert.`,
+    designBuild: 'Mit dieser Version bauen',
+    designBuilding: 'Wird eingereiht …',
+    designBuildQueued: (version) => `Build mit Version ${version} eingereiht.`,
+    designExamples: 'Beispielseiten anlegen',
+    designExamplesCreated: (count) => `${count} Beispielseiten angelegt.`,
+    designExamplesNone: 'Alle Beispielseiten sind schon vorhanden.',
+    designFiles: 'Erzeugte Dateien',
+    designFilesHint: 'Genau diese drei Dateien schreibt der Build.',
+    designDelete: 'Version löschen',
+    designDeleteTitle: (version) => `Version ${version} löschen?`,
+    designDeleteBody:
+      'Die Version wird entfernt. Ein Build, der aus ihr entstanden ist, bleibt erhalten und behält seinen Verweis.',
+    designDeleteBlocked: 'Diese Version wird von einem Build verwendet und bleibt erhalten.',
+    designVersions: 'Versionen',
+    designVersionsEmpty: 'Noch keine Version gespeichert.',
+    designChars: (chars, max) => `${chars} von ${max} Zeichen`,
     deleteAction: 'Website löschen',
     deleteTitle: (name) => `${name} löschen?`,
     deleteBody:
@@ -2174,6 +2238,37 @@ const EN: Messages = {
     aiBudget: 'The monthly AI budget is used up.',
     aiRunnerNote:
       'The job waits in the queue until a runner picks it up — the platform itself never calls a model.',
+    designTitle: 'Design',
+    designHint:
+      'The three files of an Impeccable spec: PRODUCT.md, DESIGN.md and .impeccable/design.json. The spec is stored unchanged; every build writes colors, typography and corner radius from it.',
+    designEmpty: 'No design version yet. Paste the three files and check them before saving.',
+    designProductLabel: 'PRODUCT.md',
+    designMdLabel: 'DESIGN.md',
+    designJsonLabel: '.impeccable/design.json',
+    designValidate: 'Check',
+    designValidating: 'Checking …',
+    designSave: 'Save as version',
+    designSaving: 'Saving …',
+    designValid: (count) => `Spec is valid — ${count} color tokens per mode, contrast checked.`,
+    designProblems: 'Notes',
+    designVersion: (version) => `Version ${version}`,
+    designSourceLabels: { upload: 'Uploaded', designer: 'Design agent', builtin: 'Template' },
+    designCreated: (version) => `Version ${version} saved.`,
+    designBuild: 'Build with this version',
+    designBuilding: 'Queuing …',
+    designBuildQueued: (version) => `Build with version ${version} queued.`,
+    designExamples: 'Create example pages',
+    designExamplesCreated: (count) => `${count} example pages created.`,
+    designExamplesNone: 'All example pages already exist.',
+    designFiles: 'Generated files',
+    designFilesHint: 'These are exactly the three files the build writes.',
+    designDelete: 'Delete version',
+    designDeleteTitle: (version) => `Delete version ${version}?`,
+    designDeleteBody: 'The version is removed. A build made from it stays and keeps its reference.',
+    designDeleteBlocked: 'A build uses this version, so it is kept.',
+    designVersions: 'Versions',
+    designVersionsEmpty: 'No version saved yet.',
+    designChars: (chars, max) => `${chars} of ${max} characters`,
     deleteAction: 'Delete website',
     deleteTitle: (name) => `Delete ${name}?`,
     deleteBody:

@@ -58,6 +58,8 @@ export interface BuildRow {
   id: string;
   site_id: string;
   trigger: string;
+  /** Design version this build was made from; `null` for the plain template. */
+  design_spec_id: string | null;
   status: BuildStatus;
   log: string | null;
   duration_ms: number | null;
@@ -105,6 +107,23 @@ export interface ReleaseRow {
   published_at: string;
 }
 
+/** Where a design spec came from; `builtin` is the template's own palette. */
+export type DesignSpecSource = 'upload' | 'designer' | 'builtin';
+
+export interface DesignSpecRow {
+  id: string;
+  site_id: string;
+  version: string;
+  product_md: string;
+  design_md: string;
+  design_json: string;
+  tokens_json: string;
+  problems_json: string;
+  source: DesignSpecSource;
+  created_by: string;
+  created_at: string;
+}
+
 export interface SettingsRow {
   provider: string;
   model: string;
@@ -127,6 +146,7 @@ export const BUILD_STATUSES: readonly BuildStatus[] = [
 ];
 export const APPROVAL_STATES: readonly ApprovalState[] = ['open', 'approved', 'changes', 'expired'];
 export const DEPLOY_TARGETS: readonly DeployTarget[] = ['tailscale', 'static'];
+export const DESIGN_SPEC_SOURCES: readonly DesignSpecSource[] = ['upload', 'designer', 'builtin'];
 
 export const MAX_ROUTE = 120;
 export const MAX_NAME = 120;
