@@ -45,6 +45,23 @@ const EMAIL_FIELDS = new Set<DetailField>(['contact_email', 'email']);
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const POSTAL_CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9 -]{0,11}$/;
 
+/**
+ * A website is stored for display and later rendered as a link, so only plain
+ * http(s) with a real host is accepted. `javascript:`, `data:` and every other
+ * scheme is rejected here instead of becoming an attribute a browser executes.
+ */
+function isSafeWebsite(value: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+  // A host needs a dot or be a bracketed IPv6 literal; "http://x" is not a site.
+  return url.hostname.includes('.') || url.hostname.startsWith('[');
+}
+
 const detailProperties = Object.fromEntries(
   DETAIL_FIELDS.map((field) => [
     field,
@@ -186,6 +203,10 @@ function validateDetails(
       fields[field] = 'Please enter a valid postal code.';
       continue;
     }
+    if (field === 'website' && !isSafeWebsite(value)) {
+      fields[field] = 'Please enter a valid http or https address.';
+      continue;
+    }
     values[field] = value;
   }
 
@@ -216,20 +237,44 @@ const slugTaken = () =>
     fields: { slug: 'This slug is already taken.' },
   });
 
+/** A constraint we cannot attribute to one field still deserves a 409, not a 500. */
+const constraintFailed = () =>
+  new AppError('constraint_conflict', 'A value has to be unique.', 409);
+
 /**
  * A slug can be taken between the pre-check and the write when two processes
- * share the SQLite file; the unique index then raises a constraint error. Both
- * come out as 409 so the client sees one answer.
+ * share the SQLite file; the unique index then raises a constraint error. The
+ * error names the offending columns, so the answer points at the right field
+ * and any other constraint stays a neutral 409 instead of blaming the slug.
  */
-function isSlugConstraint(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'code' in error &&
-    typeof (error as { code: unknown }).code === 'string' &&
-    (error as { code: string }).code.startsWith('SQLITE_CONSTRAINT')
-  );
+function constraintConflict(error: unknown): AppError | null {
+  if (typeof error !== 'object' || error === null) return null;
+  const code = (error as { code?: unknown }).code;
+  if (code !== 'SQLITE_CONSTRAINT_UNIQUE') return null;
+  const message = (error as { message?: unknown }).message;
+  // "UNIQUE constraint failed: tenants.slug" / "... tenants.slug, tenants.id"
+  const columns = typeof message === 'string' ? /:\s*(.+)$/.exec(message)?.[1] : undefined;
+  const fields = (columns ?? '')
+    .split(',')
+    .map((column) =>
+      column.trim().replace(/^[a-z_]+\.[a-z_]+$/i, column.trim().split('.').pop() ?? ''),
+    )
+    .filter((field) => DETAIL_FIELDS.includes(field as DetailField) || field === 'slug');
+  if (fields.includes('slug')) return slugTaken();
+  if (fields.length > 0) {
+    return new AppError('constraint_conflict', 'A value has to be unique.', 409, {
+      fields: Object.fromEntries(fields.map((field) => [field, 'This value is already in use.'])),
+    });
+  }
+  return new AppError('constraint_conflict', 'A value has to be unique.', 409);
 }
+
+const anyConstraint = (error: unknown): boolean =>
+  typeof error === 'object' &&
+  error !== null &&
+  'code' in error &&
+  typeof (error as { code: unknown }).code === 'string' &&
+  (error as { code: string }).code.startsWith('SQLITE_CONSTRAINT');
 
 export function register(ctx: PluginContext): void {
   const { app, db, log, now } = ctx;
@@ -260,6 +305,15 @@ export function register(ctx: PluginContext): void {
         for (const field of DETAIL_FIELDS) {
           database.exec(`alter table tenants add column ${field} text`);
         }
+      },
+    },
+    {
+      version: 3,
+      up(database) {
+        // Durable marker for a tenant copy that could not be written. A sync
+        // failure must not swallow a committed platform change, so the gap is
+        // recorded here and replayed by the next patch or resume.
+        database.exec('alter table tenants add column profile_pending integer not null default 0');
       },
     },
   ]);
@@ -297,7 +351,7 @@ export function register(ctx: PluginContext): void {
   const findById = (id: string): TenantRow | undefined =>
     db
       .prepare(
-        `select id, name, slug, status, created_at, ${DETAIL_SELECT} from tenants where id = ?`,
+        `select id, name, slug, status, profile_pending, created_at, ${DETAIL_SELECT} from tenants where id = ?`,
       )
       .get(id) as TenantRow | undefined;
 
@@ -410,27 +464,41 @@ export function register(ctx: PluginContext): void {
   }
 
   /**
-   * Mirrors the platform row into the tenant database. Returns `false` when the
-   * tenant database cannot be opened — a suspended tenant has no handle — so
-   * the caller knows the copy is behind. The platform row stays the source of
-   * truth; `setStatus(..., 'active')` replays the sync on resume.
+   * Mirrors the platform row into the tenant database and clears the pending
+   * marker. It never throws: the platform write is already committed, so a
+   * mirror error must not turn a stored change into a 500 with a lost event.
+   * Instead the gap stays durable in `profile_pending` and the next patch or
+   * resume replays it — `tenant_suspended` is the ordinary case of that.
    */
-  function syncProfile(tenant: TenantRow): boolean {
+  function syncProfile(tenant: TenantRow): void {
     try {
-      const database = ctx.tenantDb(tenant.id);
-      const assignments = ['display_name = ?', ...DETAIL_FIELDS.map((field) => `${field} = ?`)];
-      const values = [tenant.name, ...DETAIL_FIELDS.map((field) => tenant[field]), tenant.id];
-      const changed = database
-        .prepare(`update tenant_profile set ${assignments.join(', ')} where id = ?`)
-        .run(...values);
-      if (changed.changes === 0) provision(tenant);
-      return true;
+      writeProfile(tenant);
+      if (tenant.profile_pending) setProfilePending(tenant.id, false);
     } catch (error) {
-      // Only the tenant boundary may fail here; anything else is a real bug.
-      if (!(error instanceof AppError) || error.code !== 'tenant_suspended') throw error;
-      log.debug({ tenantId: tenant.id }, 'tenant profile sync deferred until resume');
-      return false;
+      setProfilePending(tenant.id, true);
+      if (error instanceof AppError && error.code === 'tenant_suspended') {
+        log.debug({ tenantId: tenant.id }, 'tenant profile sync deferred until resume');
+        return;
+      }
+      log.warn({ err: error, tenantId: tenant.id }, 'tenant profile sync failed; marked for retry');
     }
+  }
+
+  function setProfilePending(tenantId: string, pending: boolean): void {
+    db.prepare('update tenants set profile_pending = ? where id = ?').run(
+      pending ? 1 : 0,
+      tenantId,
+    );
+  }
+
+  function writeProfile(tenant: TenantRow): void {
+    const database = ctx.tenantDb(tenant.id);
+    const assignments = ['display_name = ?', ...DETAIL_FIELDS.map((field) => `${field} = ?`)];
+    const values = [tenant.name, ...DETAIL_FIELDS.map((field) => tenant[field]), tenant.id];
+    const changed = database
+      .prepare(`update tenant_profile set ${assignments.join(', ')} where id = ?`)
+      .run(...values);
+    if (changed.changes === 0) provision(tenant);
   }
 
   app.get<{ Querystring: { status?: string; q?: string; limit?: string; cursor?: string } }>(
@@ -576,6 +644,7 @@ export function register(ctx: PluginContext): void {
         slug,
         status: 'active',
         created_at: createdAt,
+        profile_pending: 0,
         ...emptyDetails(),
         ...details,
       };
@@ -601,7 +670,7 @@ export function register(ctx: PluginContext): void {
           ...DETAIL_FIELDS.map((field) => row[field]),
         );
       } catch (error) {
-        if (isSlugConstraint(error)) throw slugTaken();
+        if (anyConstraint(error)) throw constraintConflict(error) ?? constraintFailed();
         throw error;
       }
 
@@ -699,16 +768,18 @@ export function register(ctx: PluginContext): void {
       try {
         db.prepare(`update tenants set ${assignments.join(', ')} where id = ?`).run(...values);
       } catch (error) {
-        if (isSlugConstraint(error)) throw slugTaken();
+        if (anyConstraint(error)) throw constraintConflict(error) ?? constraintFailed();
         throw error;
       }
 
       const updated: TenantRow = { ...row, name, slug, ...details };
-      syncProfile(updated);
       // Field names only: the audit log records that master data changed, never
-      // the values. A patch that changes nothing emits nothing.
+      // the values. Emitted before the mirror so a database problem cannot drop
+      // the record of a change that is already committed. A patch that changes
+      // nothing emits nothing.
       if (changedFields.length > 0)
         ctx.emit('tenant.updated', { tenantId: row.id, fields: changedFields });
+      syncProfile(updated);
       return toTenant(updated);
     },
   );
@@ -717,20 +788,24 @@ export function register(ctx: PluginContext): void {
   function setStatus(id: string, status: TenantStatus): Tenant {
     const row = findById(id);
     if (!row) throw new AppError('tenant_not_found', 'Tenant not found.', 404);
-    if (row.status === status) return toTenant(row);
+    // Idempotent repeat: the transition emits nothing, but it is where a mirror
+    // that failed earlier is finally healed.
+    if (row.status === status) {
+      if (status === 'active' && row.profile_pending) syncProfile(row);
+      return toTenant(row);
+    }
 
-    const updatedAt = now().toISOString();
+    const updated: TenantRow = { ...row, status };
     db.prepare('update tenants set status = ?, updated_at = ? where id = ?').run(
       status,
-      updatedAt,
+      now().toISOString(),
       id,
     );
-    const updated: TenantRow = { ...row, status };
-    // The tenant database is unreachable while suspended, so a master-data
-    // change made in the meantime is replayed here. `syncProfile` updates the
-    // row and inserts it when it is still missing.
-    if (status === 'active') syncProfile(updated);
+    // The event belongs to the transition, not to the mirror: it is emitted as
+    // soon as the status is committed, so a tenant database problem can never
+    // leave a real resume unrecorded. The gap is flagged and replayed instead.
     ctx.emit(status === 'suspended' ? 'tenant.suspended' : 'tenant.resumed', { tenantId: id });
+    if (status === 'active') syncProfile(updated);
     return toTenant(updated);
   }
 

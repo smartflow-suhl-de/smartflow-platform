@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import type { ListResponse, Tenant } from '../../src/shared/contract.ts';
 import { createTestApp } from './helpers.ts';
+import { openDatabase } from '../../src/kernel/db.ts';
 
 test('tenant list requires an operator session', async (t) => {
   const ctx = await createTestApp();
@@ -290,7 +291,7 @@ test('every tenant gets its own database file', async (t) => {
 
   // Tenant-scoped migrations ran: the profile row is there. The kernel never
   // opens a tenant database without a tenant id from the directory.
-  const { openDatabase } = await import('../../src/kernel/db.ts');
+
   const alpha = openDatabase(join(dir, `${first.id}.sqlite`));
   t.after(() => alpha.close());
   const row = alpha
@@ -354,7 +355,7 @@ test('master data is captured on create and updated partially', async (t) => {
   assert.equal((cleared.json() as Tenant).details.city, null);
 
   // The tenant database mirrors the master data for tenant-scoped plugins.
-  const { openDatabase } = await import('../../src/kernel/db.ts');
+
   const file = join(ctx.dataDir, 'tenants', `${tenant.id}.sqlite`);
   const database = openDatabase(file);
   t.after(() => database.close());
@@ -556,13 +557,293 @@ test('a suspended tenant keeps its profile in sync after the resume', async (t) 
   });
   assert.equal(resumed.statusCode, 200);
 
-  const { openDatabase } = await import('../../src/kernel/db.ts');
   const database = openDatabase(join(ctx.dataDir, 'tenants', `${tenant.id}.sqlite`));
   t.after(() => database.close());
   const profile = database
     .prepare('select display_name, city from tenant_profile where id = ?')
     .get(tenant.id) as { display_name: string | null; city: string | null };
   assert.equal(profile.display_name, 'Südpark Handel');
+  assert.equal(profile.city, 'Neustadt');
+});
+
+test('a failed profile sync on resume is recorded and healed by the next attempt', async (t) => {
+  const ctx = await createTestApp();
+  t.after(() => ctx.close());
+  const cookie = await ctx.signIn();
+
+  const tenant = (
+    await ctx.app.inject({
+      method: 'POST',
+      url: '/api/v1/tenants',
+      headers: { cookie },
+      payload: { name: 'Hafenkante AG', city: 'Altstadt' },
+    })
+  ).json() as Tenant;
+  const file = join(ctx.dataDir, 'tenants', `${tenant.id}.sqlite`);
+
+  await ctx.app.inject({
+    method: 'POST',
+    url: `/api/v1/tenants/${tenant.id}/suspend`,
+    headers: { cookie },
+  });
+  const patched = await ctx.app.inject({
+    method: 'PATCH',
+    url: `/api/v1/tenants/${tenant.id}`,
+    headers: { cookie },
+    payload: { city: 'Neustadt' },
+  });
+  assert.equal(patched.statusCode, 200);
+
+  // An unreadable tenant database: the resume cannot write the profile copy.
+  writeFileSync(file, 'not a database');
+  const failed = await ctx.app.inject({
+    method: 'POST',
+    url: `/api/v1/tenants/${tenant.id}/resume`,
+    headers: { cookie },
+  });
+
+  // The transition is committed and recorded. A mirror failure is a debt, not a
+  // reason to answer 500 for a status change that really happened.
+  assert.equal(failed.statusCode, 200);
+  assert.equal((failed.json() as Tenant).status, 'active');
+  const resumedEvents = ctx.db
+    .prepare("select count(*) as count from events where name = 'tenant.resumed'")
+    .get() as { count: number };
+  assert.equal(resumedEvents.count, 1);
+
+  // The debt is durable, so the copy is not silently declared up to date.
+  const flagged = ctx.db
+    .prepare('select profile_pending from tenants where id = ?')
+    .get(tenant.id) as { profile_pending: number };
+  assert.equal(flagged.profile_pending, 1);
+
+  // Repair the database and resume again: the repeat exits early on the status
+  // but still replays the pending copy, so the gap closes.
+  for (const suffix of ['', '-wal', '-shm']) rmSync(`${file}${suffix}`, { force: true });
+  const repeated = await ctx.app.inject({
+    method: 'POST',
+    url: `/api/v1/tenants/${tenant.id}/resume`,
+    headers: { cookie },
+  });
+  assert.equal(repeated.statusCode, 200);
+
+  // The repeat is idempotent: it records nothing new.
+  const afterRepeat = ctx.db
+    .prepare("select count(*) as count from events where name = 'tenant.resumed'")
+    .get() as { count: number };
+  assert.equal(afterRepeat.count, 1);
+  const healed = ctx.db
+    .prepare('select profile_pending from tenants where id = ?')
+    .get(tenant.id) as { profile_pending: number };
+  assert.equal(healed.profile_pending, 0);
+
+  const database = openDatabase(join(ctx.dataDir, 'tenants', `${tenant.id}.sqlite`));
+  t.after(() => database.close());
+  const profile = database
+    .prepare('select city from tenant_profile where id = ?')
+    .get(tenant.id) as { city: string | null };
+  assert.equal(profile.city, 'Neustadt');
+});
+
+test('a unique constraint on another column is not reported as a slug clash', async (t) => {
+  const ctx = await createTestApp();
+  t.after(() => ctx.close());
+  const cookie = await ctx.signIn();
+
+  const first = (
+    await ctx.app.inject({
+      method: 'POST',
+      url: '/api/v1/tenants',
+      headers: { cookie },
+      payload: { name: 'Nordwind GmbH', legal_name: 'Nordwind GmbH' },
+    })
+  ).json() as Tenant;
+  const second = (
+    await ctx.app.inject({
+      method: 'POST',
+      url: '/api/v1/tenants',
+      headers: { cookie },
+      payload: { name: 'Südwind GmbH', legal_name: 'Südwind GmbH' },
+    })
+  ).json() as Tenant;
+  assert.ok(first.id && second.id);
+
+  // A future migration adds a unique index on another master-data column.
+  ctx.db.exec('create unique index tenants_legal_name_unique on tenants (legal_name)');
+
+  const clash = await ctx.app.inject({
+    method: 'PATCH',
+    url: `/api/v1/tenants/${second.id}`,
+    headers: { cookie },
+    payload: { legal_name: 'Nordwind GmbH' },
+  });
+  assert.equal(clash.statusCode, 409);
+  const body = clash.json() as { error: { code: string; fields?: Record<string, string> } };
+  assert.equal(body.error.code, 'constraint_conflict');
+  // Not a slug clash: the slug was never sent.
+  assert.equal(body.error.fields?.slug, undefined);
+});
+
+test('the website field only accepts http and https addresses', async (t) => {
+  const ctx = await createTestApp();
+  t.after(() => ctx.close());
+  const cookie = await ctx.signIn();
+
+  const tenant = (
+    await ctx.app.inject({
+      method: 'POST',
+      url: '/api/v1/tenants',
+      headers: { cookie },
+      payload: { name: 'Leuchtturm GmbH' },
+    })
+  ).json() as Tenant;
+
+  for (const website of ['kein url', 'ftp://x.example', 'javascript:alert(1)', 'http://x']) {
+    const rejected = await ctx.app.inject({
+      method: 'PATCH',
+      url: `/api/v1/tenants/${tenant.id}`,
+      headers: { cookie },
+      payload: { website },
+    });
+    assert.equal(rejected.statusCode, 422, `expected 422 for ${website}`);
+    const body = rejected.json() as { error: { code: string; fields: Record<string, string> } };
+    assert.equal(body.error.code, 'validation_failed');
+    assert.ok(body.error.fields.website, `expected fields.website for ${website}`);
+  }
+
+  // A plain http(s) address with a real host is stored as sent.
+  const accepted = await ctx.app.inject({
+    method: 'PATCH',
+    url: `/api/v1/tenants/${tenant.id}`,
+    headers: { cookie },
+    payload: { website: 'https://leuchtturm.example/impressum' },
+  });
+  assert.equal(accepted.statusCode, 200);
+  assert.equal((accepted.json() as Tenant).details.website, 'https://leuchtturm.example/impressum');
+
+  // Nothing above may have been stored, and empty still clears the field.
+  const cleared = await ctx.app.inject({
+    method: 'PATCH',
+    url: `/api/v1/tenants/${tenant.id}`,
+    headers: { cookie },
+    payload: { website: '' },
+  });
+  assert.equal(cleared.statusCode, 200);
+  assert.equal((cleared.json() as Tenant).details.website, null);
+});
+
+test('a missing profile row is provisioned on resume', async (t) => {
+  const ctx = await createTestApp();
+  t.after(() => ctx.close());
+  const cookie = await ctx.signIn();
+
+  const tenant = (
+    await ctx.app.inject({
+      method: 'POST',
+      url: '/api/v1/tenants',
+      headers: { cookie },
+      payload: { name: 'Kranich Logistik', city: 'Altstadt' },
+    })
+  ).json() as Tenant;
+  const file = join(ctx.dataDir, 'tenants', `${tenant.id}.sqlite`);
+
+  // A missing profile row: `syncProfile` has to insert it, not just update.
+  const prepared = openDatabase(file);
+  prepared.prepare('delete from tenant_profile where id = ?').run(tenant.id);
+  prepared.close();
+
+  await ctx.app.inject({
+    method: 'POST',
+    url: `/api/v1/tenants/${tenant.id}/suspend`,
+    headers: { cookie },
+  });
+  const patched = await ctx.app.inject({
+    method: 'PATCH',
+    url: `/api/v1/tenants/${tenant.id}`,
+    headers: { cookie },
+    payload: { city: 'Neustadt' },
+  });
+  assert.equal(patched.statusCode, 200);
+
+  const resumed = await ctx.app.inject({
+    method: 'POST',
+    url: `/api/v1/tenants/${tenant.id}/resume`,
+    headers: { cookie },
+  });
+  assert.equal(resumed.statusCode, 200);
+
+  const database = openDatabase(file);
+  t.after(() => database.close());
+  const rows = database
+    .prepare('select display_name, city from tenant_profile where id = ?')
+    .all(tenant.id) as { display_name: string | null; city: string | null }[];
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]?.display_name, 'Kranich Logistik');
+  assert.equal(rows[0]?.city, 'Neustadt');
+});
+
+test('a failed profile sync in PATCH keeps the change and the event', async (t) => {
+  const ctx = await createTestApp();
+  t.after(() => ctx.close());
+  const cookie = await ctx.signIn();
+
+  const tenant = (
+    await ctx.app.inject({
+      method: 'POST',
+      url: '/api/v1/tenants',
+      headers: { cookie },
+      payload: { name: 'Möwenwerft AG', city: 'Altstadt' },
+    })
+  ).json() as Tenant;
+  const file = join(ctx.dataDir, 'tenants', `${tenant.id}.sqlite`);
+  // The plugin holds an open handle, so replacing the file would not fail the
+  // write. A trigger inside the tenant database does: the profile write raises.
+  const tenantDb = openDatabase(file);
+  tenantDb.exec(
+    "create trigger profile_locked before update on tenant_profile begin select raise(abort, 'locked'); end",
+  );
+  t.after(() => tenantDb.close());
+
+  const failed = await ctx.app.inject({
+    method: 'PATCH',
+    url: `/api/v1/tenants/${tenant.id}`,
+    headers: { cookie },
+    payload: { city: 'Neustadt' },
+  });
+  // The platform change is committed, so the answer is not an error: reporting
+  // 500 for a stored change is what lost the audit entry before.
+  assert.equal(failed.statusCode, 200);
+  assert.equal((failed.json() as Tenant).details.city, 'Neustadt');
+
+  const events = ctx.db
+    .prepare("select payload from events where name = 'tenant.updated'")
+    .all() as { payload: string }[];
+  assert.equal(events.length, 1);
+  assert.match(events[0]?.payload ?? '', /city/);
+
+  // The mirror is behind, and that is recorded rather than assumed fine.
+  const flagged = ctx.db
+    .prepare('select profile_pending from tenants where id = ?')
+    .get(tenant.id) as { profile_pending: number };
+  assert.equal(flagged.profile_pending, 1);
+
+  // Once the database accepts writes, the next patch replays the debt first.
+  tenantDb.exec('drop trigger profile_locked');
+  const retried = await ctx.app.inject({
+    method: 'PATCH',
+    url: `/api/v1/tenants/${tenant.id}`,
+    headers: { cookie },
+    payload: { city: 'Neustadt' },
+  });
+  assert.equal(retried.statusCode, 200);
+
+  const healed = ctx.db
+    .prepare('select profile_pending from tenants where id = ?')
+    .get(tenant.id) as { profile_pending: number };
+  assert.equal(healed.profile_pending, 0);
+  const profile = tenantDb
+    .prepare('select city from tenant_profile where id = ?')
+    .get(tenant.id) as { city: string | null };
   assert.equal(profile.city, 'Neustadt');
 });
 

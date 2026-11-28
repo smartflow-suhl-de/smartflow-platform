@@ -68,6 +68,8 @@ export type TenantRow = {
   slug: string;
   status: TenantStatus;
   created_at: string;
+  /** 1 when the tenant copy could not be written and still owes a replay. */
+  profile_pending: number;
 } & Record<DetailField, string | null>;
 
 export function toTenant(row: TenantRow): Tenant {
