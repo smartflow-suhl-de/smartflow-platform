@@ -1,5 +1,6 @@
 import { FieldError, type Tenant, type TenantStatus } from '../../shared/contract.ts';
 import type { PluginContext, TenantRef } from '../../kernel/context.ts';
+import type { EventName, PlatformEvents } from '../../shared/events.ts';
 import { AppError } from '../../kernel/errors.ts';
 import { SLUG_PATTERN, newId, slugFrom } from '../../kernel/ids.ts';
 import { manifest } from './manifest.ts';
@@ -10,6 +11,7 @@ import {
   emptyDetails,
   encodeCursor,
   toTenant,
+  toTenantDetail,
   type DetailField,
   type TenantListQuery,
   type TenantRow,
@@ -50,16 +52,27 @@ const POSTAL_CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9 -]{0,11}$/;
  * http(s) with a real host is accepted. `javascript:`, `data:` and every other
  * scheme is rejected here instead of becoming an attribute a browser executes.
  */
-function isSafeWebsite(value: string): boolean {
+/**
+ * A website is stored as the normalised URL, so the raw string a client sent
+ * can never smuggle control characters, credentials or an ambiguous host into
+ * the master data and into every later answer.
+ */
+function normaliseWebsite(value: string): string | null {
+  if (/\p{Cc}/u.test(value)) return null;
   let url: URL;
   try {
     url = new URL(value);
   } catch {
-    return false;
+    return null;
   }
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
-  // A host needs a dot or be a bracketed IPv6 literal; "http://x" is not a site.
-  return url.hostname.includes('.') || url.hostname.startsWith('[');
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+  // Credentials in master data would be echoed back in every API answer.
+  if (url.username !== '' || url.password !== '') return null;
+  // "http://x" is not a site, and an empty label ("example..com") is not either.
+  const host = url.hostname;
+  if (host.includes('..') || host.startsWith('.') || host.endsWith('.')) return null;
+  if (!host.includes('.') && !host.startsWith('[')) return null;
+  return url.href;
 }
 
 const detailProperties = Object.fromEntries(
@@ -89,6 +102,17 @@ const tenantSchema = {
     status: { type: 'string', enum: ['active', 'suspended'] },
     created_at: { type: 'string' },
     details: detailsSchema,
+  },
+} as const;
+
+const tenantDetailSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['id', 'name', 'slug', 'status', 'created_at', 'details', 'profilePending'],
+  properties: {
+    ...tenantSchema.properties,
+    /** Internal repair marker: true while the tenant copy owes a replay. */
+    profilePending: { type: 'boolean' },
   },
 } as const;
 
@@ -124,11 +148,13 @@ const listSchema = {
 const statsSchema = {
   type: 'object',
   additionalProperties: false,
-  required: ['active', 'suspended', 'total'],
+  required: ['active', 'suspended', 'total', 'profilePending'],
   properties: {
     active: { type: 'integer' },
     suspended: { type: 'integer' },
     total: { type: 'integer' },
+    /** Tenants whose profile copy still owes a replay; 0 means all in sync. */
+    profilePending: { type: 'integer' },
   },
 } as const;
 
@@ -203,8 +229,13 @@ function validateDetails(
       fields[field] = 'Please enter a valid postal code.';
       continue;
     }
-    if (field === 'website' && !isSafeWebsite(value)) {
-      fields[field] = 'Please enter a valid http or https address.';
+    if (field === 'website') {
+      const website = normaliseWebsite(value);
+      if (website === null) {
+        fields[field] = 'Please enter a valid http or https address.';
+        continue;
+      }
+      values[field] = website;
       continue;
     }
     values[field] = value;
@@ -239,7 +270,7 @@ const slugTaken = () =>
 
 /** A constraint we cannot attribute to one field still deserves a 409, not a 500. */
 const constraintFailed = () =>
-  new AppError('constraint_conflict', 'A value has to be unique.', 409);
+  new AppError('constraint_failed', 'This value cannot be stored as given.', 409);
 
 /**
  * A slug can be taken between the pre-check and the write when two processes
@@ -464,6 +495,27 @@ export function register(ctx: PluginContext): void {
   }
 
   /**
+   * Emits a tenant event without ever failing the request. The platform write
+   * of the caller is already committed, so an event-store problem must not turn
+   * a stored change into a 500 — and above all it must not skip the mirror.
+   */
+  function emitSafely<
+    K extends Extract<
+      EventName,
+      'tenant.created' | 'tenant.updated' | 'tenant.suspended' | 'tenant.resumed'
+    >,
+  >(name: K, payload: PlatformEvents[K]): void {
+    try {
+      ctx.emit(name, payload);
+    } catch (error) {
+      log.error(
+        { err: error, name, tenantId: payload.tenantId },
+        'tenant event could not be written',
+      );
+    }
+  }
+
+  /**
    * Mirrors the platform row into the tenant database and clears the pending
    * marker. It never throws: the platform write is already committed, so a
    * mirror error must not turn a stored change into a 500 with a lost event.
@@ -473,14 +525,44 @@ export function register(ctx: PluginContext): void {
   function syncProfile(tenant: TenantRow): void {
     try {
       writeProfile(tenant);
-      if (tenant.profile_pending) setProfilePending(tenant.id, false);
     } catch (error) {
-      setProfilePending(tenant.id, true);
-      if (error instanceof AppError && error.code === 'tenant_suspended') {
-        log.debug({ tenantId: tenant.id }, 'tenant profile sync deferred until resume');
-        return;
-      }
-      log.warn({ err: error, tenantId: tenant.id }, 'tenant profile sync failed; marked for retry');
+      markPending(tenant.id, error);
+      return;
+    }
+    // Separated from the marker write below on purpose: clearing the flag is
+    // not part of the mirror, so a failure there must not record a gap that
+    // the tenant does not have.
+    if (tenant.profile_pending) clearPending(tenant.id);
+  }
+
+  /**
+   * Records the gap. This runs inside the catch of a committed request, so it
+   * must itself never throw: an SQLITE_BUSY here would turn a stored change
+   * into a 500 without even marking the backlog.
+   */
+  function markPending(tenantId: string, cause: unknown): void {
+    try {
+      setProfilePending(tenantId, true);
+    } catch (error) {
+      log.error(
+        { err: error, cause, tenantId },
+        'tenant profile sync failed and the pending marker could not be written',
+      );
+      return;
+    }
+    if (cause instanceof AppError && cause.code === 'tenant_suspended') {
+      log.debug({ tenantId }, 'tenant profile sync deferred until resume');
+      return;
+    }
+    log.warn({ err: cause, tenantId }, 'tenant profile sync failed; marked for retry');
+  }
+
+  /** Clears the gap marker; a failure keeps it set, which is the safe side. */
+  function clearPending(tenantId: string): void {
+    try {
+      setProfilePending(tenantId, false);
+    } catch (error) {
+      log.warn({ err: error, tenantId }, 'tenant profile sync done but the marker stayed set');
     }
   }
 
@@ -598,7 +680,16 @@ export function register(ctx: PluginContext): void {
       }[];
       const counts = { active: 0, suspended: 0 };
       for (const row of rows) counts[row.status] = row.count;
-      return { ...counts, total: counts.active + counts.suspended };
+      // A stalled mirror is invisible in the per-tenant answer, so the overview
+      // counts it: non-zero means at least one tenant still owes a replay.
+      const pending = db
+        .prepare('select count(*) as count from tenants where profile_pending = 1')
+        .get() as { count: number };
+      return {
+        ...counts,
+        total: counts.active + counts.suspended,
+        profilePending: pending.count,
+      };
     },
   );
 
@@ -677,12 +768,17 @@ export function register(ctx: PluginContext): void {
       try {
         provision(row);
       } catch (error) {
-        // The tenant row is the source of truth; a failed database is visible
-        // as a missing profile and reported, not silently ignored.
+        // The tenant row is the source of truth and already committed, so the
+        // answer stays 201. The missing profile is recorded as backlog: a
+        // tenant that is never patched again is healed by the next resume
+        // instead of staying active without a profile row.
         log.error({ err: error, tenantId: row.id }, 'tenant database provisioning failed');
+        markPending(row.id, error);
       }
 
-      ctx.emit('tenant.created', { tenantId: row.id, name: row.name, slug: row.slug });
+      // The row is committed, so the answer stays a 201 even if the audit entry
+      // cannot be written; the log carries the failure.
+      emitSafely('tenant.created', { tenantId: row.id, name: row.name, slug: row.slug });
       reply.code(201);
       return toTenant(row);
     },
@@ -700,13 +796,13 @@ export function register(ctx: PluginContext): void {
           required: ['id'],
           properties: { id: { type: 'string' } },
         },
-        response: { 200: tenantSchema, 401: errorSchema, 403: errorSchema, 404: errorSchema },
+        response: { 200: tenantDetailSchema, 401: errorSchema, 403: errorSchema, 404: errorSchema },
       },
     },
     async (request) => {
       const row = findById(request.params.id);
       if (!row) throw new AppError('tenant_not_found', 'Tenant not found.', 404);
-      return toTenant(row);
+      return toTenantDetail(row);
     },
   );
 
@@ -776,9 +872,9 @@ export function register(ctx: PluginContext): void {
       // Field names only: the audit log records that master data changed, never
       // the values. Emitted before the mirror so a database problem cannot drop
       // the record of a change that is already committed. A patch that changes
-      // nothing emits nothing.
+      // nothing emits nothing. Neither step may fail the request.
       if (changedFields.length > 0)
-        ctx.emit('tenant.updated', { tenantId: row.id, fields: changedFields });
+        emitSafely('tenant.updated', { tenantId: row.id, fields: changedFields });
       syncProfile(updated);
       return toTenant(updated);
     },
@@ -804,7 +900,7 @@ export function register(ctx: PluginContext): void {
     // The event belongs to the transition, not to the mirror: it is emitted as
     // soon as the status is committed, so a tenant database problem can never
     // leave a real resume unrecorded. The gap is flagged and replayed instead.
-    ctx.emit(status === 'suspended' ? 'tenant.suspended' : 'tenant.resumed', { tenantId: id });
+    emitSafely(status === 'suspended' ? 'tenant.suspended' : 'tenant.resumed', { tenantId: id });
     if (status === 'active') syncProfile(updated);
     return toTenant(updated);
   }
@@ -836,6 +932,30 @@ export function register(ctx: PluginContext): void {
     },
     async (request) => setStatus(request.params.id, 'active'),
   );
+
+  /**
+   * Replays every recorded gap once at boot. Without this a tenant that is
+   * never patched again would keep a stale copy forever, and the marker would
+   * only be visible to whoever reads the tenant detail.
+   */
+  function replayPendingProfiles(): void {
+    const rows = db
+      .prepare(
+        `select id, name, slug, status, created_at, profile_pending, ${DETAIL_SELECT}
+         from tenants where profile_pending = 1`,
+      )
+      .all() as TenantRow[];
+    if (rows.length === 0) return;
+    for (const row of rows) {
+      // A suspended tenant has no database to mirror into; it is replayed on
+      // resume, so trying here would only log the expected 403.
+      if (row.status !== 'active') continue;
+      syncProfile(row);
+    }
+    log.info({ tenants: rows.length }, 'tenant profile backlog replayed at startup');
+  }
+
+  replayPendingProfiles();
 
   log.debug(`${manifest.id} plugin registered`);
 }

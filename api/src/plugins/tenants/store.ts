@@ -68,8 +68,12 @@ export type TenantRow = {
   slug: string;
   status: TenantStatus;
   created_at: string;
-  /** 1 when the tenant copy could not be written and still owes a replay. */
-  profile_pending: number;
+  /**
+   * 1 when the tenant copy could not be written and still owes a replay.
+   * Optional: the list query does not select it, and a row without the column
+   * must not read as "nothing pending". Use `profile_pending === 1` to test it.
+   */
+  profile_pending?: number;
 } & Record<DetailField, string | null>;
 
 export function toTenant(row: TenantRow): Tenant {
@@ -83,6 +87,21 @@ export function toTenant(row: TenantRow): Tenant {
     created_at: row.created_at,
     details,
   };
+}
+
+/**
+ * The operator view of one tenant. `profilePending` is deliberately absent from
+ * `Tenant`: it is an internal repair marker, so it stays out of the shared
+ * contract, out of `TenantRef` and out of every customer-facing answer. Being
+ * optional, older clients that read `Tenant` keep working unchanged.
+ */
+export type TenantDetail = Tenant & {
+  /** True while the tenant copy still owes a replay to the tenant database. */
+  profilePending?: boolean;
+};
+
+export function toTenantDetail(row: TenantRow): TenantDetail {
+  return { ...toTenant(row), profilePending: row.profile_pending === 1 };
 }
 
 export interface TenantListQuery {

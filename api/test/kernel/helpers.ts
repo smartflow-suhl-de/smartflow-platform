@@ -39,6 +39,8 @@ export interface TestApp {
 export interface TestAppOptions {
   /** Capture the request log instead of discarding it. */
   logStream?: { write(line: string): void };
+  /** Reuse an existing data directory to simulate a restart of the process. */
+  dataDir?: string;
 }
 
 /**
@@ -69,7 +71,7 @@ export async function createTestApp(
   overrides: Record<string, string> = {},
   options: TestAppOptions = {},
 ): Promise<TestApp> {
-  const dataDir = mkdtempSync(join(tmpdir(), 'sf-test-'));
+  const dataDir = options.dataDir ?? mkdtempSync(join(tmpdir(), 'sf-test-'));
   mkdirSync(dataDir, { recursive: true });
 
   const config = loadConfig({
