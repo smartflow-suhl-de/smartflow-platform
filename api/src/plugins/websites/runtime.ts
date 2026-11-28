@@ -45,7 +45,15 @@ export function sitesConfig(config: PluginContext['config']): SitesConfig {
   return {
     // Tests must not open ports; the same switch turns delivery off on a host
     // that only wants the panel.
-    enabled: env.SF_SITES_ENABLED === '0' ? false : config.env !== 'test',
+    // Test and dev start with delivery off so no test opens a port. `=1` opts a
+    // single run back in - the boot probe needs a real listen loop to be the same
+    // code path the server takes.
+    enabled:
+      env.SF_SITES_ENABLED === '0'
+        ? false
+        : env.SF_SITES_ENABLED === '1'
+          ? true
+          : config.env !== 'test',
     host: env.SF_SITES_HOST ?? config.host,
     portBase: envInt(env.SF_SITES_PORT_BASE, 8801),
     portCount: envInt(env.SF_SITES_PORT_COUNT, 20),

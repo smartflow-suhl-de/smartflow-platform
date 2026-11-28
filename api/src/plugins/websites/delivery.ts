@@ -456,14 +456,7 @@ main{max-width:34rem;padding:2rem}code{font-family:ui-monospace,monospace;font-s
   return {
     start() {
       if (!sites.enabled) return;
-      for (const tenant of runtime.ctx.tenants()) {
-        if (tenant.status !== 'active') continue;
-        const database = runtime.tenantDb(tenant.id);
-        const rows = database
-          .prepare('select * from web_sites order by created_at, id')
-          .all() as SiteRow[];
-        for (const site of rows) ensure(tenant.id, site);
-      }
+      startSites(runtime, ensure);
     },
     ensure,
     stop,
@@ -493,3 +486,32 @@ function readCookie(header: string | undefined, name: string): string | null {
 }
 
 export type { SiteRow };
+
+/**
+ * Brings every tenant's listeners up at boot.
+ *
+ * One broken tenant database used to take the whole platform down: this runs
+ * during plugin registration, an exception travelled up through `buildApp()` and
+ * `serve-api.ts` had no `try` around it, so the process exited with
+ * `file is not a database` or `SQLITE_CANTOPEN` - panel, auth and every healthy
+ * tenant included, and `restart: unless-stopped` turned that into a loop. A site
+ * preview is not worth the panel, so a tenant that cannot be read is logged and
+ * skipped; the next request for it reports its own error.
+ */
+export function startSites(
+  runtime: Runtime,
+  ensure: (tenantId: string, site: SiteRow) => SiteRow,
+): void {
+  for (const tenant of runtime.ctx.tenants()) {
+    if (tenant.status !== 'active') continue;
+    try {
+      const database = runtime.tenantDb(tenant.id);
+      const rows = database
+        .prepare('select * from web_sites order by created_at, id')
+        .all() as SiteRow[];
+      for (const site of rows) ensure(tenant.id, site);
+    } catch (error) {
+      runtime.log.error({ err: error, tenantId: tenant.id }, 'site delivery start failed');
+    }
+  }
+}
