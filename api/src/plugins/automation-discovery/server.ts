@@ -2145,7 +2145,13 @@ export function register(ctx: PluginContext): void {
       if (contactEmail && !isEmail(contactEmail)) {
         errors.contactEmail = 'Please enter a valid email address.';
       }
-      if (body.tenantId && !ctx.tenants().some((tenant) => tenant.id === body.tenantId)) {
+      // `tenants()` also lists the operator's own workspace, which is no
+      // customer tenant: an invite bound to it would accept a stranger's
+      // sign-up into that workspace.
+      if (
+        body.tenantId &&
+        !ctx.tenants().some((tenant) => tenant.id === body.tenantId && !tenant.own)
+      ) {
         errors.tenantId = 'Unknown tenant.';
       }
       if (Object.keys(errors).length > 0) {

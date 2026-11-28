@@ -73,6 +73,9 @@ db.prepare("update tenants set status = 'suspended', updated_at = ? where id = ?
   'ten_beta',
 );
 
+// Death by unhandled rejection is an *earlier* event than the check below: it
+// ends the process and the exit code says so. A surviving process is proof that
+// the lookup that throws for a suspended tenant never escaped the worker loop.
 await new Promise((resolve) => setTimeout(resolve, 4_000));
 const left = database.prepare('select status from web_builds where id = ?').get(buildId);
 console.log(`probe: alive (build ${left.status})`);
