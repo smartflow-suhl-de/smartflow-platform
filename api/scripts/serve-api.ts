@@ -1,6 +1,7 @@
 /** Starts the API. */
 import { buildApp } from '../src/kernel/app.ts';
 import { ensureDataDir, loadConfig } from '../src/kernel/config.ts';
+import { flushStream, startupLogger } from './startup-log.ts';
 
 const config = loadConfig();
 ensureDataDir(config);
@@ -19,7 +20,12 @@ let app: Awaited<ReturnType<typeof buildApp>>['app'];
 try {
   ({ app } = await buildApp({ config }));
 } catch (error) {
-  console.error('API-Start fehlgeschlagen:', error);
+  // The app never existed, so this cannot go through `app.log`. It still goes
+  // through the logger rather than `console.error`, and the process waits for the
+  // stream to take the message: exiting straight after a write to a container's
+  // asynchronous stderr pipe is how a start loses its own reason.
+  startupLogger({ level: config.logLevel }).fatal({ err: error }, 'API-Start fehlgeschlagen');
+  await flushStream();
   process.exit(1);
 }
 

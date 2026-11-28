@@ -43,11 +43,12 @@ function envInt(value: string | undefined, fallback: number): number {
 export function sitesConfig(config: PluginContext['config']): SitesConfig {
   const env = process.env;
   return {
-    // Tests must not open ports; the same switch turns delivery off on a host
-    // that only wants the panel.
-    // Test and dev start with delivery off so no test opens a port. `=1` opts a
-    // single run back in - the boot probe needs a real listen loop to be the same
-    // code path the server takes.
+    // Delivery is on wherever the API actually serves sites, and that includes
+    // `npm run dev`: without NODE_ENV the config env is `development`, so a
+    // developer start binds the site ports too. Only a test run is off by
+    // default, so no suite leaves listeners behind. `SF_SITES_ENABLED=0` turns it
+    // off on a host that only wants the panel, `=1` opts a single run back in -
+    // the boot probe needs a real listen loop to walk the server's own code path.
     enabled:
       env.SF_SITES_ENABLED === '0'
         ? false

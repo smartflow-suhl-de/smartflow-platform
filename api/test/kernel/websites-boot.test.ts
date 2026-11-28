@@ -51,10 +51,21 @@ for (const mode of ['garbage', 'directory']) {
     // The healthy tenant is usable, and it is *that* tenant: the operator signs
     // in, switches the session into the customer tenant, and sees the site that
     // lives in its database. Reading the own workspace would answer 200 as well
-    // and prove nothing about the tenant whose neighbour was damaged.
-    assert.match(out, /probe: login=200/, out.slice(-2_000));
-    assert.match(out, /probe: switch=200/, out.slice(-2_000));
-    assert.match(out, /probe: websites=200/, out.slice(-2_000));
-    assert.match(out, /probe: sites=\["Gesund"\]/, out.slice(-2_000));
+    // (with an empty list) and prove nothing about the tenant whose neighbour was
+    // damaged.
+    const tail = out.slice(-2_000);
+    assert.match(out, /probe: login=200/, tail);
+    assert.match(out, /probe: switch=200/, tail);
+    assert.match(out, /probe: websites=200/, tail);
+    assert.match(out, /probe: first=site_ok/, tail);
+    // The listener for that tenant came back with the restart: an unknown path is
+    // a 404, not a refused connection. This is what "still served" means - the
+    // site port is the part a broken neighbour used to take down with it.
+    assert.match(out, /probe: delivery=404/, tail);
+    // And the broken tenant answers for itself instead of killing the process:
+    // 500 where a 500 belongs, which also proves the switch took effect.
+    assert.match(out, /probe: broken-switch=200/, tail);
+    assert.match(out, /probe: broken=500/, tail);
+    assert.match(out, /probe: broken-error=internal_error/, tail);
   });
 }
