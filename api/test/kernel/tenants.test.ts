@@ -782,6 +782,49 @@ test('a missing profile row is provisioned on resume', async (t) => {
   assert.equal(rows[0]?.city, 'Neustadt');
 });
 
+test('a resume alone recreates a missing profile row with the current master data', async (t) => {
+  const ctx = await createTestApp();
+  t.after(() => ctx.close());
+  const cookie = await ctx.signIn();
+
+  const tenant = (
+    await ctx.app.inject({
+      method: 'POST',
+      url: '/api/v1/tenants',
+      headers: { cookie },
+      payload: { name: 'Reiher Systeme', city: 'Altstadt' },
+    })
+  ).json() as Tenant;
+  const file = join(ctx.dataDir, 'tenants', `${tenant.id}.sqlite`);
+
+  // The row is gone while the tenant is still active: only the resume path can
+  // notice, because no patch follows to repair it.
+  const prepared = openDatabase(file);
+  prepared.prepare('delete from tenant_profile where id = ?').run(tenant.id);
+  prepared.close();
+
+  await ctx.app.inject({
+    method: 'POST',
+    url: `/api/v1/tenants/${tenant.id}/suspend`,
+    headers: { cookie },
+  });
+  const resumed = await ctx.app.inject({
+    method: 'POST',
+    url: `/api/v1/tenants/${tenant.id}/resume`,
+    headers: { cookie },
+  });
+  assert.equal(resumed.statusCode, 200);
+
+  const database = openDatabase(file);
+  t.after(() => database.close());
+  const rows = database
+    .prepare('select id, display_name, city from tenant_profile where id = ?')
+    .all(tenant.id) as { id: string; display_name: string | null; city: string | null }[];
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]?.display_name, 'Reiher Systeme');
+  assert.equal(rows[0]?.city, 'Altstadt');
+});
+
 test('a failed profile sync in PATCH keeps the change and the event', async (t) => {
   const ctx = await createTestApp();
   t.after(() => ctx.close());
