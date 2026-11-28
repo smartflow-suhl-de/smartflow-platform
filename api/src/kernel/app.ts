@@ -375,8 +375,10 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
 
   // A plugin may hold a handle across a suspension. Closing and dropping it here
   // means the next `tenantDb` call re-checks the status, so a suspended tenant
-  // cannot keep reading through an older handle.
-  eventBus.on('tenant.suspended', ({ tenantId }) => {
+  // cannot keep reading through an older handle. The plugin calls this at the
+  // transition; the event listener is only a second path for events emitted by
+  // someone else, and it is idempotent.
+  const releaseTenant = (tenantId: string): void => {
     auth.clearTenantContext(tenantId);
     const cached = tenantCache.get(tenantId);
     if (!cached) return;
@@ -386,6 +388,9 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
     } catch (error) {
       app.log.warn({ err: error, tenantId }, 'closing a suspended tenant database failed');
     }
+  };
+  eventBus.on('tenant.suspended', ({ tenantId }) => {
+    releaseTenant(tenantId);
   });
 
   for (const entry of generatedPlugins) {
@@ -408,6 +413,7 @@ export async function buildApp(options: BuildOptions): Promise<BuiltApp> {
           provideTenantDirectory(directory) {
             tenantDirectory = directory;
           },
+          releaseTenant,
           provideAgentSource(source) {
             registerAgentSource(source);
           },

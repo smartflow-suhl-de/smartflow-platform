@@ -36,6 +36,7 @@ test('a tenant admin is authenticated but not allowed to manage tenants', async 
   for (const [method, url] of [
     ['GET', '/api/v1/tenants'],
     ['GET', '/api/v1/tenants/stats'],
+    ['GET', '/api/v1/tenants/ten_somebody'],
     ['POST', '/api/v1/tenants'],
   ] as const) {
     const response = await ctx.app.inject({

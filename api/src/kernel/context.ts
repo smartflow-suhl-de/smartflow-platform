@@ -70,6 +70,14 @@ export interface PluginContext {
   migrate(migrations: Migration[]): void;
   /** Plugin-scoped migrations applied to every tenant database when it opens. */
   migrateTenant(migrations: Migration[]): void;
+  /**
+   * Drops the cached tenant database handle and the auth context held for that
+   * tenant, so the next access re-reads the status and a stale handle throws
+   * instead of serving data. It is what a suspension must do even when the
+   * event log cannot be written, so a plugin calls it directly at the
+   * transition instead of waiting for a listener. Idempotent.
+   */
+  releaseTenant(tenantId: string): void;
   emit<K extends EventName>(name: K, payload: PlatformEvents[K]): void;
   on<K extends EventName>(
     name: K,
