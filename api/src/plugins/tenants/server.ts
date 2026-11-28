@@ -951,7 +951,17 @@ export function register(ctx: PluginContext): void {
    */
   const REPLAY_BATCH = 25;
 
-  function replayPendingProfiles(): void {
+  /**
+   * `setImmediate` instead of `await`: the caller is `onReady`, and the loop
+   * still has to hand the event loop back between batches. A backlog of a few
+   * hundred tenants otherwise blocks the first seconds of the process — no
+   * health response, no login — while it mirrors rows nobody is waiting for.
+   */
+  function yieldToEventLoop(): Promise<void> {
+    return new Promise((resolve) => setImmediate(resolve));
+  }
+
+  async function replayPendingProfiles(): Promise<void> {
     const rows = db
       .prepare(
         `select id, name, slug, status, created_at, profile_pending, ${DETAIL_SELECT}
@@ -977,9 +987,11 @@ export function register(ctx: PluginContext): void {
       const after = db.prepare('select profile_pending from tenants where id = ?').get(row.id) as
         { profile_pending: number } | undefined;
       if (after?.profile_pending === 0) healed += 1;
-      // Yield between batches so a long backlog cannot block the event loop.
+      // Actually hand the event loop back between batches; logging alone does
+      // not, and the measurement in the review was 7.4 s of blocked startup.
       if ((index + 1) % REPLAY_BATCH === 0) {
         log.info({ processed: index + 1, total: active.length }, 'tenant profile backlog running');
+        await yieldToEventLoop();
       }
     }
     log.info(
@@ -992,7 +1004,7 @@ export function register(ctx: PluginContext): void {
   // `register` would open and cache a tenant database before the other plugins
   // added their tables, and that handle is never migrated again.
   app.addHook('onReady', async () => {
-    replayPendingProfiles();
+    await replayPendingProfiles();
   });
 
   log.debug(`${manifest.id} plugin registered`);

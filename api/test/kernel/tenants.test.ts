@@ -701,7 +701,7 @@ test('a suspension takes effect even when the event log cannot be written', asyn
 
   // A tenant session and an open handle: exactly what a suspension has to cut.
   const tenantUser = await ctx.signIn('chef@rho.example', 'tenant_admin');
-  void tenantUser;
+
   const held = ctx.tenantDb(tenant.id);
   held.prepare('select display_name from tenant_profile where id = ?').get(tenant.id);
 
@@ -731,6 +731,18 @@ test('a suspension takes effect even when the event log cannot be written', asyn
   );
   // The handle a plugin may still hold was closed, so it cannot keep reading.
   assert.throws(() => held.prepare('select display_name from tenant_profile').all());
+
+  // The session context is state as well, not only the database handle: the
+  // review measured this path, where /auth/me kept naming the suspended tenant
+  // as the active one because the cleanup lived behind the failed event write.
+  const me = await ctx.app.inject({
+    method: 'GET',
+    url: '/api/v1/auth/me',
+    headers: { cookie: tenantUser },
+  });
+  assert.equal(me.statusCode, 200);
+  const meBody = me.json() as { active_tenant_id?: string | null };
+  assert.notEqual(meBody.active_tenant_id, tenant.id);
 
   // A repeat stays a no-op and does not resurrect the tenant.
   const again = await ctx.app.inject({
@@ -1080,6 +1092,52 @@ test('a replay at boot opens the tenant database with every plugin migration', a
   const names = tables.map((row) => row.name);
   assert.ok(names.includes('tenant_profile'), names.join(','));
   assert.ok(names.includes('web_sites'), names.join(','));
+});
+
+test('a boot replay hands the event loop back instead of freezing startup', async (t) => {
+  const ctx = await createTestApp();
+  t.after(() => ctx.close());
+  const cookie = await ctx.signIn();
+
+  const tenant = (
+    await ctx.app.inject({
+      method: 'POST',
+      url: '/api/v1/tenants',
+      headers: { cookie },
+      payload: { name: 'Yielding GmbH', city: 'Altstadt' },
+    })
+  ).json() as Tenant;
+
+  // Past the batch size, so the replay has to reach a yield point. The tenant
+  // row alone is enough: the replay filters on `profile_pending`.
+  const insert = ctx.db.prepare(
+    `insert into tenants (id, name, slug, status, created_at, updated_at, profile_pending)
+     values (?, ?, ?, 'active', ?, ?, 1)`,
+  );
+  const now = new Date().toISOString();
+  const total = 60;
+  for (let index = 0; index < total; index += 1) {
+    insert.run(`ten_yield_${index}`, `Yield ${index} GmbH`, `yield-${index}`, now, now);
+  }
+  ctx.db.prepare('update tenants set profile_pending = 1 where id = ?').run(tenant.id);
+  await ctx.app.close();
+
+  const restarted = await createTestApp({}, { dataDir: ctx.dataDir });
+  t.after(() => restarted.close());
+
+  // A timer scheduled before `ready()` resolves must get a turn. Without the
+  // yield the whole replay runs inside `onReady` and the timer only fires
+  // afterwards, which is what made a 300-tenant backlog block 7.4 s of startup.
+  let fired = false;
+  const timer = new Promise<void>((resolve) => {
+    setTimeout(() => {
+      fired = true;
+      resolve();
+    }, 0);
+  });
+  await Promise.race([restarted.app.ready(), timer]);
+  assert.equal(fired, true, 'a timer was starved by the boot replay');
+  await restarted.app.ready();
 });
 
 test('the tenant detail reports the pending profile sync and the stats count it', async (t) => {
