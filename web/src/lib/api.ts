@@ -18,6 +18,15 @@ import type {
   AgentAskResponse,
   AgentRun,
   AgentRunListResponse,
+  EmailInboxDetail,
+  EmailInboxItem,
+  EmailInboxStatus,
+  EmailListResponse,
+  EmailOutboxDetail,
+  EmailOutboxItem,
+  EmailSettings,
+  EmailSettingsInput,
+  EmailSettingsSaved,
   AgentSourceInfo,
   AgentStatus,
   AgentStep,
@@ -1455,6 +1464,109 @@ export const api = {
 
   async agentRun(id: string, signal?: AbortSignal): Promise<AgentRun> {
     return parseAgentRun(await requestJson(`/agent/runs/${encodeURIComponent(id)}`, { signal }));
+  },
+
+  // --- Email plugin --------------------------------------------------------
+
+  async emailSettings(signal?: AbortSignal): Promise<EmailSettings> {
+    return (await requestJson('/email/settings', { signal })) as EmailSettings;
+  },
+
+  async saveEmailSettings(input: EmailSettingsInput): Promise<EmailSettingsSaved> {
+    return (await requestJson('/email/settings', {
+      method: 'PUT',
+      body: input,
+    })) as EmailSettingsSaved;
+  },
+
+  async testEmail(): Promise<{ id: string; status: string }> {
+    return (await requestJson('/email/settings/test', { method: 'POST' })) as {
+      id: string;
+      status: string;
+    };
+  },
+
+  async runEmailRetention(): Promise<{ deleted: number; remaining: number }> {
+    return (await requestJson('/email/retention/run', {
+      method: 'POST',
+      body: { confirm: true },
+    })) as { deleted: number; remaining: number };
+  },
+
+  async emailOutbox(
+    params: { status?: string; cursor?: string | null; limit?: number } = {},
+    signal?: AbortSignal,
+  ): Promise<EmailListResponse<EmailOutboxItem>> {
+    const query = new URLSearchParams();
+    if (params.status) query.set('status', params.status);
+    if (params.cursor) query.set('cursor', params.cursor);
+    if (params.limit) query.set('limit', String(params.limit));
+    const suffix = query.toString();
+    return (await requestJson(suffix ? `/email/outbox?${suffix}` : '/email/outbox', {
+      signal,
+    })) as EmailListResponse<EmailOutboxItem>;
+  },
+
+  async emailOutboxItem(id: string, signal?: AbortSignal): Promise<EmailOutboxDetail> {
+    return (await requestJson(`/email/outbox/${encodeURIComponent(id)}`, {
+      signal,
+    })) as EmailOutboxDetail;
+  },
+
+  async retryEmail(id: string): Promise<{ id: string; status: string }> {
+    return (await requestJson(`/email/outbox/${encodeURIComponent(id)}/retry`, {
+      method: 'POST',
+    })) as { id: string; status: string };
+  },
+
+  async sendEmail(input: {
+    to: string;
+    subject: string;
+    text?: string;
+    html?: string;
+    reply_to?: string | null;
+    dedupe_key?: string;
+  }): Promise<{ id: string; status: string }> {
+    return (await requestJson('/email/outbox', {
+      method: 'POST',
+      body: input,
+    })) as { id: string; status: string };
+  },
+
+  async emailInbox(
+    params: { unread?: boolean; q?: string; cursor?: string | null; limit?: number } = {},
+    signal?: AbortSignal,
+  ): Promise<EmailListResponse<EmailInboxItem>> {
+    const query = new URLSearchParams();
+    if (params.unread) query.set('unread', 'true');
+    if (params.q) query.set('q', params.q);
+    if (params.cursor) query.set('cursor', params.cursor);
+    if (params.limit) query.set('limit', String(params.limit));
+    const suffix = query.toString();
+    return (await requestJson(suffix ? `/email/inbox?${suffix}` : '/email/inbox', {
+      signal,
+    })) as EmailListResponse<EmailInboxItem>;
+  },
+
+  async emailInboxItem(id: string, signal?: AbortSignal): Promise<EmailInboxDetail> {
+    return (await requestJson(`/email/inbox/${encodeURIComponent(id)}`, {
+      signal,
+    })) as EmailInboxDetail;
+  },
+
+  async markEmail(id: string, read: boolean): Promise<{ id: string; read: boolean }> {
+    return (await requestJson(`/email/inbox/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: { read },
+    })) as { id: string; read: boolean };
+  },
+
+  async syncInbox(): Promise<{ added: number }> {
+    return (await requestJson('/email/inbox/sync', { method: 'POST' })) as { added: number };
+  },
+
+  async emailInboxStatus(signal?: AbortSignal): Promise<EmailInboxStatus> {
+    return (await requestJson('/email/inbox/status', { signal })) as EmailInboxStatus;
   },
 };
 

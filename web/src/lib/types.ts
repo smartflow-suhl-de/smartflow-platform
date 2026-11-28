@@ -611,3 +611,133 @@ export interface AgentRunListResponse {
   total: number;
   nextCursor: string | null;
 }
+
+// --- Email plugin ----------------------------------------------------------
+
+export type EmailTlsMode = 'starttls' | 'tls';
+export type EmailDeliveryStatus = 'queued' | 'sending' | 'sent' | 'failed';
+
+export interface EmailSender {
+  name: string;
+  address: string;
+  reply_to: string | null;
+}
+
+export interface EmailTransportView {
+  host: string;
+  port: number;
+  tls_mode: EmailTlsMode;
+  username: string;
+  password_set: boolean;
+}
+
+export interface EmailMailboxView extends EmailTransportView {
+  address: string;
+  configured: boolean;
+}
+
+export interface EmailRetentionView {
+  days: number;
+  min_days: number;
+  max_days: number;
+  presets: number[];
+  scope: string;
+  pending_rows: number;
+  last_run_at: string | null;
+  next_run_at: string;
+}
+
+export interface EmailSettings {
+  status: 'configured' | 'unconfigured';
+  sender: EmailSender;
+  transport: EmailTransportView;
+  mailbox: EmailMailboxView;
+  retention: EmailRetentionView;
+  updated_at: string | null;
+}
+
+export interface EmailSettingsInput {
+  sender: { name: string; address: string; reply_to: string | null };
+  transport: {
+    host: string;
+    port: number;
+    tls_mode: EmailTlsMode;
+    username: string;
+    password?: string | null;
+  };
+  mailbox?: {
+    host: string;
+    port: number;
+    tls_mode: EmailTlsMode;
+    username: string;
+    password?: string | null;
+    address: string;
+  };
+  retention: { days: number };
+  confirm_shortening?: boolean;
+}
+
+export interface EmailRetentionEffect {
+  shortened: boolean;
+  deleted: number;
+  remaining: number;
+}
+
+export interface EmailSettingsSaved extends EmailSettings {
+  retention_effect: EmailRetentionEffect;
+}
+
+export interface EmailOutboxItem {
+  id: string;
+  to_address: string | null;
+  subject: string | null;
+  status: EmailDeliveryStatus;
+  attempts: number;
+  created_at: string;
+  sent_at: string | null;
+  last_error_code: string | null;
+  permanent_failure: boolean;
+}
+
+export interface EmailOutboxDetail extends EmailOutboxItem {
+  text_body: string | null;
+  html_body: string | null;
+  reply_to: string | null;
+  next_attempt_at: string;
+  redacted_at: string | null;
+}
+
+export interface EmailInboxItem {
+  id: string;
+  from_address: string;
+  from_name: string | null;
+  subject: string;
+  snippet: string;
+  received_at: string;
+  unread: boolean;
+  attachment_count: number;
+}
+
+export interface EmailInboxDetail extends EmailInboxItem {
+  message_id: string | null;
+  text_body: string | null;
+  html_body: string | null;
+  retained_until: string;
+}
+
+export interface EmailListResponse<T> {
+  items: T[];
+  total: number;
+  nextCursor: string | null;
+}
+
+export interface EmailInboxStatus {
+  connected: boolean;
+  address: string;
+  last_sync_at: string | null;
+  last_error_code: string | null;
+  uid_validity: number | null;
+  syncing: boolean;
+  unread: number;
+  stored: number;
+}

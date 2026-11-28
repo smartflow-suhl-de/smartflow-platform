@@ -406,6 +406,7 @@ test('the plugin source lists what is registered', async (t) => {
   assert.deepEqual(result.items.map((item) => item.id).sort(), [
     'agent',
     'automation-discovery',
+    'email',
     'llm-providers',
     'tenants',
     'websites',
