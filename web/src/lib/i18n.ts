@@ -351,6 +351,85 @@ export interface Messages {
     description: string;
     back: string;
   };
+  email: {
+    title: string;
+    description: string;
+    tabs: { inbox: string; outbox: string; settings: string };
+    configured: string;
+    unconfigured: string;
+    testMail: string;
+    testSent: string;
+    sync: string;
+    syncing: string;
+    synced: (added: number) => string;
+    inboxTitle: string;
+    inboxMeta: (total: number, unread: number) => string;
+    unreadOnly: string;
+    searchPlaceholder: string;
+    emptyInboxTitle: string;
+    emptyInboxDescription: string;
+    emptyInboxAction: string;
+    emptyListTitle: string;
+    emptyListDescription: string;
+    markUnread: string;
+    markRead: string;
+    attachments: (count: number) => string;
+    showHtml: string;
+    showText: string;
+    htmlBlocked: string;
+    composeTitle: string;
+    composeMeta: string;
+    to: string;
+    subject: string;
+    body: string;
+    send: string;
+    queued: string;
+    outboxTitle: string;
+    outboxMeta: (total: number) => string;
+    filterAll: string;
+    statusLabels: { queued: string; sending: string; sent: string; failed: string };
+    retry: string;
+    retried: string;
+    attempts: (count: number) => string;
+    permanentFailure: string;
+    colTo: string;
+    colSubject: string;
+    colStatus: string;
+    colDate: string;
+    colAction: string;
+    emptyOutboxTitle: string;
+    emptyOutboxDescription: string;
+    senderTitle: string;
+    senderName: string;
+    senderAddress: string;
+    replyTo: string;
+    optional: string;
+    transportTitle: string;
+    host: string;
+    port: string;
+    tls: string;
+    username: string;
+    password: string;
+    passwordSet: string;
+    passwordKeep: string;
+    mailboxTitle: string;
+    mailboxAddress: string;
+    mailboxHint: string;
+    retentionTitle: string;
+    retentionDays: string;
+    retentionHint: (min: number, max: number) => string;
+    retentionPending: (count: number) => string;
+    runRetention: string;
+    retentionRunDone: (deleted: number) => string;
+    retentionShortenTitle: string;
+    retentionShortenBody: (from: number, to: number) => string;
+    save: string;
+    saved: string;
+    updatedAt: (date: string) => string;
+    errorNotConfigured: string;
+    errorSync: string;
+    loadError: string;
+  };
   agent: {
     title: string;
     description: string;
@@ -1037,6 +1116,94 @@ const DE: Messages = {
     keyNotSet: 'Kein Schlüssel',
     loaded: 'Modelle geladen.',
     errorsLabel: 'Fehler',
+  },
+  email: {
+    title: 'E-Mail',
+    description: 'Globaler Absender, Postausgang und lesendes Postfach an einer Stelle.',
+    tabs: { inbox: 'Postfach', outbox: 'Postausgang', settings: 'Einstellungen' },
+    configured: 'Eingerichtet',
+    unconfigured: 'Nicht eingerichtet',
+    testMail: 'Testnachricht',
+    testSent: 'Testnachricht in den Postausgang gelegt.',
+    sync: 'Jetzt synchronisieren',
+    syncing: 'Synchronisiert …',
+    synced: (added) => `${added} neue Nachricht${added === 1 ? '' : 'en'} eingelesen.`,
+    inboxTitle: 'Postfach',
+    inboxMeta: (total, unread) => `${total} Nachrichten · ${unread} ungelesen`,
+    unreadOnly: 'Nur ungelesen',
+    searchPlaceholder: 'Absender, Betreff oder Text suchen …',
+    emptyInboxTitle: 'Noch kein Postfach verbunden',
+    emptyInboxDescription:
+      'Hinterlegen Sie IMAP-Zugang und Adresse in den Einstellungen. Gelesen wird nur INBOX, ohne Server-Flags zu ändern.',
+    emptyInboxAction: 'Einstellungen öffnen',
+    emptyListTitle: 'Keine Nachrichten',
+    emptyListDescription: 'Für den aktuellen Filter ist nichts vorhanden.',
+    markUnread: 'Als ungelesen',
+    markRead: 'Als gelesen',
+    attachments: (count) => `${count} Anhang${count === 1 ? '' : 'änge'}`,
+    showHtml: 'HTML anzeigen',
+    showText: 'Text anzeigen',
+    htmlBlocked: 'Skripte und externe Bilder sind blockiert.',
+    composeTitle: 'Neue Nachricht',
+    composeMeta: 'Versand über den globalen Absender. Kein eigenes Von-Feld.',
+    to: 'Empfänger',
+    subject: 'Betreff',
+    body: 'Text',
+    send: 'Senden',
+    queued: 'In den Postausgang gelegt.',
+    outboxTitle: 'Postausgang',
+    outboxMeta: (total) => `${total} Nachrichten`,
+    filterAll: 'Alle',
+    statusLabels: {
+      queued: 'In Warteschlange',
+      sending: 'Wird gesendet',
+      sent: 'Gesendet',
+      failed: 'Fehlgeschlagen',
+    },
+    retry: 'Erneut versuchen',
+    retried: 'Erneut eingereiht.',
+    attempts: (count) => `${count} Versuch${count === 1 ? '' : 'e'}`,
+    permanentFailure: 'Endgültig fehlgeschlagen',
+    colTo: 'Empfänger',
+    colSubject: 'Betreff',
+    colStatus: 'Status',
+    colDate: 'Angelegt',
+    colAction: 'Aktion',
+    emptyOutboxTitle: 'Keine Nachrichten im Postausgang',
+    emptyOutboxDescription: 'Gesendete und wartende Nachrichten erscheinen hier.',
+    senderTitle: 'Absender',
+    senderName: 'Anzeigename',
+    senderAddress: 'Absenderadresse',
+    replyTo: 'Antwort an',
+    optional: 'optional',
+    transportTitle: 'SMTP-Transport',
+    host: 'Host',
+    port: 'Port',
+    tls: 'Verschlüsselung',
+    username: 'Benutzername',
+    password: 'Passwort',
+    passwordSet: 'Passwort gesetzt',
+    passwordKeep: 'Leer lassen, um das gespeicherte Passwort zu behalten.',
+    mailboxTitle: 'Postfach (IMAP, lesend)',
+    mailboxAddress: 'Postfachadresse',
+    mailboxHint:
+      'Nur INBOX, nur lesend. Nachrichten werden kopiert; der Server behält Flags und Originale.',
+    retentionTitle: 'Aufbewahrung',
+    retentionDays: 'Tage',
+    retentionHint: (min, max) =>
+      `Erlaubt sind ${min} bis ${max} Tage, global für Ausgang und Postfach.`,
+    retentionPending: (count) => `${count} Nachrichten warten noch auf das Löschen.`,
+    runRetention: 'Jetzt bereinigen',
+    retentionRunDone: (deleted) => `${deleted} Nachrichten bereinigt.`,
+    retentionShortenTitle: 'Aufbewahrung verkürzen?',
+    retentionShortenBody: (from, to) =>
+      `Die Frist sinkt von ${from} auf ${to} Tage. Alle älteren Nachrichten und Inhalte werden sofort gelöscht. Das lässt sich nicht rückgängig machen.`,
+    save: 'Speichern',
+    saved: 'Gespeichert.',
+    updatedAt: (date) => `Zuletzt geändert: ${date}`,
+    errorNotConfigured: 'SMTP ist noch nicht vollständig eingerichtet.',
+    errorSync: 'Das Postfach konnte nicht gelesen werden.',
+    loadError: 'Die E-Mail-Daten konnten nicht geladen werden.',
   },
   agent: {
     title: 'Agent',
@@ -1784,6 +1951,93 @@ const EN: Messages = {
     keyNotSet: 'No key',
     loaded: 'Models loaded.',
     errorsLabel: 'Errors',
+  },
+  email: {
+    title: 'Email',
+    description: 'One global sender, the outbox and a read-only mailbox in one place.',
+    tabs: { inbox: 'Inbox', outbox: 'Outbox', settings: 'Settings' },
+    configured: 'Configured',
+    unconfigured: 'Not configured',
+    testMail: 'Send test',
+    testSent: 'Test message queued.',
+    sync: 'Sync now',
+    syncing: 'Syncing …',
+    synced: (added) => `${added} new message${added === 1 ? '' : 's'} stored.`,
+    inboxTitle: 'Inbox',
+    inboxMeta: (total, unread) => `${total} messages · ${unread} unread`,
+    unreadOnly: 'Unread only',
+    searchPlaceholder: 'Search sender, subject or text …',
+    emptyInboxTitle: 'No mailbox connected',
+    emptyInboxDescription:
+      'Add IMAP credentials and the address in the settings. Only INBOX is read and server flags are never changed.',
+    emptyInboxAction: 'Open settings',
+    emptyListTitle: 'No messages',
+    emptyListDescription: 'Nothing matches the current filter.',
+    markUnread: 'Mark unread',
+    markRead: 'Mark read',
+    attachments: (count) => `${count} attachment${count === 1 ? '' : 's'}`,
+    showHtml: 'Show HTML',
+    showText: 'Show text',
+    htmlBlocked: 'Scripts and external images are blocked.',
+    composeTitle: 'New message',
+    composeMeta: 'Sent through the global sender. There is no custom From field.',
+    to: 'Recipient',
+    subject: 'Subject',
+    body: 'Text',
+    send: 'Send',
+    queued: 'Queued in the outbox.',
+    outboxTitle: 'Outbox',
+    outboxMeta: (total) => `${total} messages`,
+    filterAll: 'All',
+    statusLabels: {
+      queued: 'Queued',
+      sending: 'Sending',
+      sent: 'Sent',
+      failed: 'Failed',
+    },
+    retry: 'Try again',
+    retried: 'Queued again.',
+    attempts: (count) => `${count} attempt${count === 1 ? '' : 's'}`,
+    permanentFailure: 'Permanent failure',
+    colTo: 'Recipient',
+    colSubject: 'Subject',
+    colStatus: 'Status',
+    colDate: 'Created',
+    colAction: 'Action',
+    emptyOutboxTitle: 'The outbox is empty',
+    emptyOutboxDescription: 'Sent and waiting messages appear here.',
+    senderTitle: 'Sender',
+    senderName: 'Display name',
+    senderAddress: 'Sender address',
+    replyTo: 'Reply to',
+    optional: 'optional',
+    transportTitle: 'SMTP transport',
+    host: 'Host',
+    port: 'Port',
+    tls: 'Encryption',
+    username: 'Username',
+    password: 'Password',
+    passwordSet: 'Password set',
+    passwordKeep: 'Leave empty to keep the stored password.',
+    mailboxTitle: 'Mailbox (IMAP, read-only)',
+    mailboxAddress: 'Mailbox address',
+    mailboxHint:
+      'Only INBOX, read-only. Messages are copied; the server keeps flags and originals.',
+    retentionTitle: 'Retention',
+    retentionDays: 'Days',
+    retentionHint: (min, max) => `Allowed are ${min} to ${max} days, global for outbox and inbox.`,
+    retentionPending: (count) => `${count} messages are still waiting to be deleted.`,
+    runRetention: 'Clean up now',
+    retentionRunDone: (deleted) => `${deleted} messages cleaned up.`,
+    retentionShortenTitle: 'Shorten the retention?',
+    retentionShortenBody: (from, to) =>
+      `The window drops from ${from} to ${to} days. Everything older is deleted immediately. This cannot be undone.`,
+    save: 'Save',
+    saved: 'Saved.',
+    updatedAt: (date) => `Last changed: ${date}`,
+    errorNotConfigured: 'SMTP is not fully configured yet.',
+    errorSync: 'The mailbox could not be read.',
+    loadError: 'The email data could not be loaded.',
   },
   agent: {
     title: 'Agent',
