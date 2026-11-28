@@ -93,4 +93,16 @@ console.log(
 );
 const patchedBody = patched.json();
 console.log(`probe: patch url=${patchedBody.url === null ? 'null' : patchedBody.url}`);
+// A restart must not hand a port to a draft either: the boot path rebinds the
+// sites that already own one and allocates nothing.
 await app.close();
+
+const restarted = await buildApp({ config });
+const afterBoot = restarted
+  .tenantDb('ten_port')
+  .prepare('select internal_port from web_sites where id = ?')
+  .get(siteId);
+console.log(
+  `probe: after restart internal_port=${afterBoot.internal_port === null ? 'null' : afterBoot.internal_port}`,
+);
+await restarted.app.close();

@@ -336,9 +336,13 @@ export function registerSites(runtime: Runtime, delivery: Delivery, builds: Site
       }
       const updated = requireSite(database, site.id);
       // A changed target moves the listener between the container interface and
-      // loopback, so the port is re-bound here rather than at the next restart.
-      // A change does not hand out a port either; only a finished build that goes
-      // live does, through the settle path.
+      // loopback, and a `static` site must not keep listening at all. Re-binding
+      // here is what makes the switch take effect before the next restart; it
+      // never allocates a port, so a draft stays a draft (a finished build that
+      // goes live is the only allocation path).
+      if (request.body.deploy_target !== undefined) {
+        delivery.rebind(runtime.tenantIdOf(request), updated);
+      }
       return { ...siteDetail(database, updated), url: delivery.publicUrl(updated) };
     },
   );
@@ -358,10 +362,14 @@ export function registerSites(runtime: Runtime, delivery: Delivery, builds: Site
       if (released) {
         throw invalidState('A published website cannot be deleted. Archive it instead.');
       }
-      database.prepare('delete from web_sites where id = ?').run(site.id);
+      // Files first, rows second: the artifact and build rows cascade away with
+      // the site row, and the paths on disk are only derivable from those rows.
+      // Deleting the row first left every customer artifact behind, unreachable
+      // and unnamed. Removal logs its own failures, so a read-only data volume
+      // costs the files but never turns a delete into a 500.
       delivery.stop(site.id);
-      // The rows cascade with the site; the bytes on disk do not.
       builds.removeSiteFiles(runtime.tenantIdOf(request), site.id);
+      database.prepare('delete from web_sites where id = ?').run(site.id);
       return reply.code(204).send();
     },
   );

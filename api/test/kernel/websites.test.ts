@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { createTestApp, type TestApp } from './helpers.ts';
 
@@ -719,6 +721,75 @@ test('only a tenant admin deletes a draft website, and deletion removes its chil
     .prepare('select count(*) as count from web_site_pages')
     .get() as { count: number };
   assert.equal(pages.count, 0, 'child rows go with the site');
+});
+
+test('deleting a site removes its build artifacts from disk, not only its rows', async (t) => {
+  const session = await setup(t);
+  const site = await createSite(session, session.admin);
+  const database = session.ctx.tenantDb(session.tenantId);
+
+  // A real artifact layout: the directory lives under the tenant's build root,
+  // and only its rows name it. Deleting those rows first made the files
+  // unreachable — customer HTML stayed readable on the volume forever.
+  const buildsRoot = join(session.ctx.dataDir, 'builds');
+  const now = new Date().toISOString();
+  const directories: string[] = [];
+  for (const suffix of ['one', 'two']) {
+    const buildId = `bld_delete_${suffix}`;
+    const directory = join(buildsRoot, session.tenantId, buildId, 'dist');
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(join(directory, 'index.html'), `<h1>${suffix}</h1>`);
+    directories.push(directory);
+    database
+      .prepare(
+        `insert into web_builds (id, site_id, trigger, status, created_at)
+         values (?, ?, 'manual', 'ok', ?)`,
+      )
+      .run(buildId, site.id, now);
+    database
+      .prepare(
+        `insert into web_build_artifacts (build_id, site_id, artifact_dir, files, bytes, hash, created_at)
+         values (?, ?, ?, 1, 10, 'hash', ?)`,
+      )
+      .run(buildId, site.id, directory, now);
+  }
+
+  const deleted = await inject(session, session.admin, 'DELETE', `/api/v1/websites/${site.id}`);
+  assert.equal(deleted.statusCode, 204);
+
+  for (const directory of directories) {
+    assert.equal(existsSync(directory), false, `artifact stayed behind: ${directory}`);
+  }
+  // The per-site directory that holds them is gone as well.
+  assert.equal(existsSync(join(buildsRoot, session.tenantId, site.id)), false);
+});
+
+test('a delete survives a filesystem that refuses to remove the artifacts', async (t) => {
+  const session = await setup(t);
+  const site = await createSite(session, session.admin);
+  const database = session.ctx.tenantDb(session.tenantId);
+
+  // Removal logs its own failures; a read-only volume must cost the files, not
+  // turn a delete into a 500 the panel cannot explain.
+  const buildsRoot = join(session.ctx.dataDir, 'builds');
+  const now = new Date().toISOString();
+  database
+    .prepare(
+      `insert into web_builds (id, site_id, trigger, status, created_at)
+       values ('bld_locked', ?, 'manual', 'ok', ?)`,
+    )
+    .run(site.id, now);
+  database
+    .prepare(
+      `insert into web_build_artifacts (build_id, site_id, artifact_dir, files, bytes, hash, created_at)
+       values ('bld_locked', ?, ?, 1, 10, 'hash', ?)`,
+    )
+    .run(site.id, join(buildsRoot, session.tenantId, 'bld_locked', 'dist'), now);
+
+  const deleted = await inject(session, session.admin, 'DELETE', `/api/v1/websites/${site.id}`);
+  assert.equal(deleted.statusCode, 204);
+  const gone = await inject(session, session.admin, 'GET', `/api/v1/websites/${site.id}`);
+  assert.equal(gone.statusCode, 404);
 });
 
 test('public approval links are rate limited per sender', async (t) => {

@@ -145,13 +145,22 @@ export function WebsiteDetailPage({ siteId, role, locale, messages }: WebsiteDet
     setBusy('preview');
     setError(null);
     setFeedback(null);
+    // The tab has to be opened before the first `await`: a popup that appears
+    // after a network round trip is no longer a response to the click, so the
+    // blocker swallows it and the button looks broken. It stays blank until the
+    // link arrives, and is closed again when there is no link to show.
+    const tab = window.open('', '_blank');
     try {
       const link = await api.createWebsitePreview(siteId);
+      if (tab) {
+        // `noopener` cannot be set at open time without losing the handle, so
+        // the reference is dropped instead of handing the tab one.
+        tab.opener = null;
+        tab.location.replace(link.preview_url);
+      }
       setFeedback(messages.websites.previewOpened);
-      // A new tab keeps the panel reachable; the link itself is single-build and
-      // expires after two hours.
-      window.open(link.preview_url, '_blank', 'noopener,noreferrer');
     } catch (err) {
+      tab?.close();
       // No successful build yet is the common case, not a failure of the panel.
       if (err instanceof ApiError && err.status === 409) {
         setError(messages.websites.previewNeedsBuild);

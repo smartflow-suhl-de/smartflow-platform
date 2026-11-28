@@ -1,113 +1,131 @@
 {
-  "reason": "Astro 5.x advisories; the fix is the Astro 7 major upgrade, tracked as its own issue",
+  "reason": "Astro 5.x-Advisories: jeder Eintrag wird erst mit dem Major-Sprung auf astro@7.4.13 geschlossen (npm audit: fixAvailable astro@7.4.13, isSemVerMajor). Das Upgrade läuft als eigenes Issue; bis dahin ist das dokumentiertes Risiko.",
   "advisories": [
     {
       "id": "GHSA-26w7-cxv4-gfx2",
       "package": "astro",
       "severity": "critical",
-      "title": "Astro: Remote code execution through AVIF image optimization"
+      "title": "Astro: Remote code execution through AVIF image optimization",
+      "reason": "Direkte Abhängigkeit; betroffener Bereich <7.2.8, installiert ist astro 5.18.2. Geschlossen erst von astro 7.4.13, also im Major-Sprung auf Astro 7: kritisch und damit bewusst getragenes Risiko bis zu diesem Issue."
     },
     {
       "id": "GHSA-2pvr-wf23-7pc7",
       "package": "astro",
       "severity": "high",
-      "title": "Astro: Host header SSRF in prerendered error page fetch"
+      "title": "Astro: Host header SSRF in prerendered error page fetch",
+      "reason": "Direkte Abhängigkeit; betroffener Bereich <6.4.6, installiert ist astro 5.18.2. Geschlossen erst von astro 7.4.13, also im Major-Sprung auf Astro 7: hoch und damit bewusst getragenes Risiko bis zu diesem Issue."
     },
     {
       "id": "GHSA-376h-93r7-7g6f",
       "package": "astro",
       "severity": "moderate",
-      "title": "Astro: Authorization bypass from missing path-segment boundary check when stripping the configured base"
+      "title": "Astro: Authorization bypass from missing path-segment boundary check when stripping the configured base",
+      "reason": "Direkte Abhängigkeit; betroffener Bereich <=7.2.3, installiert ist astro 5.18.2. Geschlossen erst von astro 7.4.13, also im Major-Sprung auf Astro 7: mittel und damit bewusst getragenes Risiko bis zu diesem Issue."
     },
     {
       "id": "GHSA-4g3v-8h47-v7g6",
       "package": "astro",
       "severity": "moderate",
-      "title": "Astro: Reflected XSS via unescaped View Transition animation properties"
+      "title": "Astro: Reflected XSS via unescaped View Transition animation properties",
+      "reason": "Direkte Abhängigkeit; betroffener Bereich >=2.9.0 <=7.0.9, installiert ist astro 5.18.2. Geschlossen erst von astro 7.4.13, also im Major-Sprung auf Astro 7: mittel und damit bewusst getragenes Risiko bis zu diesem Issue."
     },
     {
       "id": "GHSA-7pw4-f3q4-r2p2",
       "package": "astro",
       "severity": "low",
-      "title": "Astro: Cross-site scripting via unescaped transition:* directive values on hydrated islands"
+      "title": "Astro: Cross-site scripting via unescaped transition:* directive values on hydrated islands",
+      "reason": "Direkte Abhängigkeit; betroffener Bereich >=3.10.0 <7.0.4, installiert ist astro 5.18.2. Geschlossen erst von astro 7.4.13, also im Major-Sprung auf Astro 7: niedrig und damit bewusst getragenes Risiko bis zu diesem Issue."
     },
     {
       "id": "GHSA-8hv8-536x-4wqp",
       "package": "astro",
       "severity": "high",
-      "title": "Astro: Reflected XSS via unescaped slot name"
+      "title": "Astro: Reflected XSS via unescaped slot name",
+      "reason": "Direkte Abhängigkeit; betroffener Bereich <6.3.3, installiert ist astro 5.18.2. Geschlossen erst von astro 7.4.13, also im Major-Sprung auf Astro 7: hoch und damit bewusst getragenes Risiko bis zu diesem Issue."
     },
     {
       "id": "GHSA-98hj-9722-w3j8",
       "package": "astro",
       "severity": "moderate",
-      "title": "Astro: Reflected/Stored XSS via unescaped <script>/<style> tag content in JSX/MDX rendering"
+      "title": "Astro: Reflected/Stored XSS via unescaped <script>/<style> tag content in JSX/MDX rendering",
+      "reason": "Direkte Abhängigkeit; betroffener Bereich <7.3.2, installiert ist astro 5.18.2. Geschlossen erst von astro 7.4.13, also im Major-Sprung auf Astro 7: mittel und damit bewusst getragenes Risiko bis zu diesem Issue."
     },
     {
       "id": "GHSA-f48w-9m4c-m7f5",
       "package": "astro",
       "severity": "moderate",
-      "title": "Astro: XSS via unescaped spread attribute names in renderHTMLElement (incomplete fix for CVE-2026-54298)"
+      "title": "Astro: XSS via unescaped spread attribute names in renderHTMLElement (incomplete fix for CVE-2026-54298)",
+      "reason": "Direkte Abhängigkeit; betroffener Bereich <7.0.6, installiert ist astro 5.18.2. Geschlossen erst von astro 7.4.13, also im Major-Sprung auf Astro 7: mittel und damit bewusst getragenes Risiko bis zu diesem Issue."
     },
     {
       "id": "GHSA-f88m-g3jw-g9cj",
       "package": "sharp",
       "severity": "high",
-      "title": "sharp inherited vulnerabilities in libvips: CVE-2026-33327, CVE-2026-33328, CVE-2026-35590, CVE-2026-35591"
+      "title": "sharp inherited vulnerabilities in libvips: CVE-2026-33327, CVE-2026-33328, CVE-2026-35590, CVE-2026-35591",
+      "reason": "Kein direktes Paket der Vorlage: sharp ist selbst nur eine Abhängigkeit (npm audit: effects astro), und der betroffene Bereich <0.35.0 liegt innerhalb der Version, die astro mitbringt. Das Audit bietet dafür keinen eigenen Fix an, nur den Major-Sprung auf astro 7.4.13: hoch, gleiches Issue."
     },
     {
       "id": "GHSA-g7r4-m6w7-qqqr",
       "package": "esbuild",
       "severity": "low",
-      "title": "esbuild allows arbitrary file read when running the development server on Windows"
+      "title": "esbuild allows arbitrary file read when running the development server on Windows",
+      "reason": "Kein direktes Paket der Vorlage: esbuild ist selbst nur eine Abhängigkeit (npm audit: effects astro), und der betroffene Bereich >=0.27.3 <0.28.1 liegt innerhalb der Version, die astro mitbringt. Das Audit bietet dafür keinen eigenen Fix an, nur den Major-Sprung auf astro 7.4.13: niedrig, gleiches Issue."
     },
     {
       "id": "GHSA-j687-52p2-xcff",
       "package": "astro",
       "severity": "moderate",
-      "title": "Astro: XSS in define:vars via incomplete </script> tag sanitization"
+      "title": "Astro: XSS in define:vars via incomplete </script> tag sanitization",
+      "reason": "Direkte Abhängigkeit; betroffener Bereich <6.1.6, installiert ist astro 5.18.2. Geschlossen erst von astro 7.4.13, also im Major-Sprung auf Astro 7: mittel und damit bewusst getragenes Risiko bis zu diesem Issue."
     },
     {
       "id": "GHSA-jrpj-wcv7-9fh9",
       "package": "astro",
       "severity": "moderate",
-      "title": "Astro: XSS via Unescaped Attribute Names in Spread Props"
+      "title": "Astro: XSS via Unescaped Attribute Names in Spread Props",
+      "reason": "Direkte Abhängigkeit; betroffener Bereich <6.4.6, installiert ist astro 5.18.2. Geschlossen erst von astro 7.4.13, also im Major-Sprung auf Astro 7: mittel und damit bewusst getragenes Risiko bis zu diesem Issue."
     },
     {
       "id": "GHSA-mh32-jxcr-mh9f",
       "package": "astro",
       "severity": "low",
-      "title": "Astro: XSS via attribute injection in dynamic tag names"
+      "title": "Astro: XSS via attribute injection in dynamic tag names",
+      "reason": "Direkte Abhängigkeit; betroffener Bereich <=7.4.4, installiert ist astro 5.18.2. Geschlossen erst von astro 7.4.13, also im Major-Sprung auf Astro 7: niedrig und damit bewusst getragenes Risiko bis zu diesem Issue."
     },
     {
       "id": "GHSA-mrhx-c7xc-m3w5",
       "package": "zod",
       "severity": "high",
-      "title": "Zod can exhaust memory while validating oversized constrained collections"
+      "title": "Zod can exhaust memory while validating oversized constrained collections",
+      "reason": "Kein direktes Paket der Vorlage: zod ist selbst nur eine Abhängigkeit (npm audit: effects astro, zod-to-ts), und der betroffene Bereich <4.6.6 liegt innerhalb der Version, die astro mitbringt. Das Audit bietet dafür keinen eigenen Fix an, nur den Major-Sprung auf astro 7.4.13: hoch, gleiches Issue."
     },
     {
       "id": "GHSA-r3h5-4585-7x3w",
       "package": "astro",
       "severity": "moderate",
-      "title": "Astro: Image endpoint in @astrojs/node can read files from a case-variant sibling of the output directory on case-sensitive filesystems"
+      "title": "Astro: Image endpoint in @astrojs/node can read files from a case-variant sibling of the output directory on case-sensitive filesystems",
+      "reason": "Direkte Abhängigkeit; betroffener Bereich >=5.14.3 <=7.4.6, installiert ist astro 5.18.2. Geschlossen erst von astro 7.4.13, also im Major-Sprung auf Astro 7: mittel und damit bewusst getragenes Risiko bis zu diesem Issue."
     },
     {
       "id": "GHSA-rgj7-g3m4-5g8c",
       "package": "sharp",
       "severity": "high",
-      "title": "sharp: Vulnerabilities in libheif: GHSA-g89c-p67h-r497 and GHSA-2jg2-4ch7-h545"
+      "title": "sharp: Vulnerabilities in libheif: GHSA-g89c-p67h-r497 and GHSA-2jg2-4ch7-h545",
+      "reason": "Kein direktes Paket der Vorlage: sharp ist selbst nur eine Abhängigkeit (npm audit: effects astro), und der betroffene Bereich <0.35.4 liegt innerhalb der Version, die astro mitbringt. Das Audit bietet dafür keinen eigenen Fix an, nur den Major-Sprung auf astro 7.4.13: hoch, gleiches Issue."
     },
     {
       "id": "GHSA-wq5f-xc86-pv6w",
       "package": "sharp",
       "severity": "high",
-      "title": "sharp : Vulnerability in librsvg dependency CVE-2026-96889"
+      "title": "sharp : Vulnerability in librsvg dependency CVE-2026-96889",
+      "reason": "Kein direktes Paket der Vorlage: sharp ist selbst nur eine Abhängigkeit (npm audit: effects astro), und der betroffene Bereich <0.35.5 liegt innerhalb der Version, die astro mitbringt. Das Audit bietet dafür keinen eigenen Fix an, nur den Major-Sprung auf astro 7.4.13: hoch, gleiches Issue."
     },
     {
       "id": "GHSA-xr5h-phrj-8vxv",
       "package": "astro",
       "severity": "low",
-      "title": "Astro: Server island encrypted parameters vulnerable to cross-component replay"
+      "title": "Astro: Server island encrypted parameters vulnerable to cross-component replay",
+      "reason": "Direkte Abhängigkeit; betroffener Bereich <6.1.10, installiert ist astro 5.18.2. Geschlossen erst von astro 7.4.13, also im Major-Sprung auf Astro 7: niedrig und damit bewusst getragenes Risiko bis zu diesem Issue."
     }
   ]
 }

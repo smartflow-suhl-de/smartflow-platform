@@ -202,15 +202,28 @@ Astro, `sharp`/libvips, Zod) sind bis dahin dokumentiertes Risiko, kein Versehen
 Stufe, die ab dem ersten Lauf rot ist, wird ignoriert; diese hier schlägt nur an, wenn
 etwas **dazukommt**.
 
-- **Bekannte Advisories:** `.github/template-audit-baseline.json` (ID, Paket, Schwere,
-  Titel, Begründung).
+- **Bekannte Advisories:** `.github/template-audit-baseline.json`. Jeder Eintrag braucht
+  `id`, `package`, `severity`, `title` **und `reason`** — die Begründung ist Pflicht, nicht
+  Beiwerk: sie ist der Unterschied zwischen „beschlossen" und „unterdrückt". Fehlt sie,
+  schlägt die Stufe mit Exit 1 fehl.
+- **Prüfung gegen den Report:** `package`, `severity` und `title` werden mit dem
+  Audit-Report verglichen. Weicht eine Zeile ab (etwa weil eine Schwere hochgestuft
+  wurde), schlägt die Stufe mit Exit 1 fehl — die Baseline soll den Report beschreiben,
+  nicht eine ältere Fassung davon.
 - **Neues Advisory:** Die Stufe schlägt fehl und nennt die GHSA-ID. Entweder die
   Abhängigkeit beheben, oder — wenn das wie beim Astro-Sprung nicht in diesen PR gehört —
   den Eintrag mit Begründung im **selben Commit** ergänzen.
 - **Behobenes Advisory:** Die Stufe bleibt grün und meldet `resolved <ID> — remove it …`.
   Den Eintrag dann entfernen, damit die Baseline die Wirklichkeit beschreibt.
+- **Unlesbarer Report:** Ändert `npm audit` sein JSON-Format, kann das Skript keine
+  Advisory-IDs mehr bilden. Damit die Stufe dann nicht stillschweigend grün wird — alle
+  Baseline-Zeilen sähen „behoben" aus, obwohl sie es nicht sind — bricht sie mit Exit 2
+  ab, sobald der Report betroffene Pakete zählt, aber nichts gelesen werden konnte.
+  Einzelne `via`-Verweise ohne eigene Advisory-ID sind dagegen normal (transitive Kette)
+  und werden als solche gemeldet.
 - **Lokal prüfen:** `node .github/scripts/template-audit.mjs` (Exit 0 = keine neuen,
-  Exit 1 = neue, Exit 2 = Audit selbst nicht ausführbar, etwa ohne Registry-Zugang).
+  Exit 1 = neue/abweichende/undokumentierte Zeile, Exit 2 = Audit nicht ausführbar oder
+  nicht lesbar, etwa ohne Registry-Zugang).
 
 Die Baseline wird nicht automatisch geschrieben: sie ist eine Entscheidung, und eine
 Entscheidung braucht einen Menschen, der sie im Diff sieht.

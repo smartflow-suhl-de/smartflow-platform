@@ -3,6 +3,7 @@ import { createReadStream, realpathSync, statSync } from 'node:fs';
 import { extname, join, resolve, sep } from 'node:path';
 import { hashToken } from '../../kernel/crypto.ts';
 import type { Db } from '../../kernel/db.ts';
+import { guarded } from './guarded.ts';
 import { deployTargetOf, type SiteRow } from './store.ts';
 import type { SiteBuilds } from './build-worker.ts';
 import type { Runtime } from './runtime.ts';
@@ -16,10 +17,16 @@ import type { Runtime } from './runtime.ts';
  * port on the tailnet node, which is the only way in.
  */
 export interface Delivery {
-  /** Starts a listener for every site that already has a port. */
+  /** Starts a listener for every site that already owns a port. */
   start(): void;
   /** Assigns a port if needed and starts the listener. */
   ensure(tenantId: string, site: SiteRow): SiteRow;
+  /**
+   * Binds the listener to what the site needs *now*, without ever allocating a
+   * port. The start path and a target change both use it: neither a restart nor
+   * a `deploy_target` edit may turn a draft into a port owner.
+   */
+  rebind(tenantId: string, site: SiteRow): void;
   stop(siteId: string): void;
   stopAll(): Promise<void>;
   /** The address a person opens, or `null` while the site has no port. */
@@ -428,8 +435,9 @@ main{max-width:34rem;padding:2rem}code{font-family:ui-monospace,monospace;font-s
    * only freed when a site is deleted. A `static` site is delivered as files and
    * never reachable through `tailscale serve`, so it must not consume one.
    *
-   * A draft does keep its port: the preview link is the first thing anyone opens
-   * after creating a site, and it must not wait for a first build.
+   * A site takes its port at delivery, not at creation: `ensure` is the only
+   * allocating path, and it runs when a build settles or a target changes. A
+   * draft that never shipped has nothing to serve and nothing to take.
    */
   function wantsPort(site: SiteRow): boolean {
     return deployTargetOf(site) === 'tailscale';
@@ -453,12 +461,64 @@ main{max-width:34rem;padding:2rem}code{font-family:ui-monospace,monospace;font-s
     return current;
   }
 
+  /**
+   * Puts the listener where the site's current target needs it, allocating
+   * nothing. Three cases:
+   *
+   * - tailnet with a port: listen on the site host, moving the port from loopback
+   *   to the interface when the site comes back from a `static` phase.
+   * - static: no listener at all. Such a site is delivered as files, so a
+   *   listener left over from its tailnet days would keep serving the preview
+   *   through the tailnet.
+   * - tailnet without a port: nothing to bind; a finished build allocates it.
+   */
+  function rebind(tenantId: string, site: SiteRow): void {
+    if (!sites.enabled) return;
+    stop(site.id);
+    if (!wantsPort(site)) return;
+    const port = portFor(site);
+    if (port === null) return;
+    start(tenantId, site, port);
+  }
+
   return {
+    /**
+     * Rebinds the sites that already own a port, so a restart does not take every
+     * published site offline. It allocates nothing: a draft without a build has
+     * no port to restore, and the boot path must not hand one out — that would
+     * be the same budget drain the create route just stopped, one restart at a
+     * time. Allocation stays where delivery is decided.
+     */
     start() {
       if (!sites.enabled) return;
-      startSites(runtime, ensure);
+      for (const tenant of runtime.ctx.tenants()) {
+        if (tenant.status !== 'active') continue;
+        // One unreadable tenant database must not keep the whole stack down:
+        // this runs inside plugin registration, so a throw here means no HTTP
+        // server at all for every other tenant. The broken tenant keeps failing
+        // on its own routes, where a 5xx belongs, and is logged here.
+        guarded(
+          `site listeners for ${tenant.id}`,
+          () => {
+            const database = runtime.tenantDb(tenant.id);
+            // Only sites that already own a port: a restart rebinds, it does not
+            // allocate. Otherwise every draft collected a port from the shared
+            // range one restart at a time, and twenty of them starved the
+            // platform.
+            const rows = database
+              .prepare(
+                `select * from web_sites where internal_port is not null
+                 order by created_at, id`,
+              )
+              .all() as SiteRow[];
+            for (const site of rows) rebind(tenant.id, site);
+          },
+          runtime.log,
+        );
+      }
     },
     ensure,
+    rebind,
     stop,
     publicUrl,
     allocatePort,
@@ -486,32 +546,3 @@ function readCookie(header: string | undefined, name: string): string | null {
 }
 
 export type { SiteRow };
-
-/**
- * Brings every tenant's listeners up at boot.
- *
- * One broken tenant database used to take the whole platform down: this runs
- * during plugin registration, an exception travelled up through `buildApp()` and
- * `serve-api.ts` had no `try` around it, so the process exited with
- * `file is not a database` or `SQLITE_CANTOPEN` - panel, auth and every healthy
- * tenant included, and `restart: unless-stopped` turned that into a loop. A site
- * preview is not worth the panel, so a tenant that cannot be read is logged and
- * skipped; the next request for it reports its own error.
- */
-export function startSites(
-  runtime: Runtime,
-  ensure: (tenantId: string, site: SiteRow) => SiteRow,
-): void {
-  for (const tenant of runtime.ctx.tenants()) {
-    if (tenant.status !== 'active') continue;
-    try {
-      const database = runtime.tenantDb(tenant.id);
-      const rows = database
-        .prepare('select * from web_sites order by created_at, id')
-        .all() as SiteRow[];
-      for (const site of rows) ensure(tenant.id, site);
-    } catch (error) {
-      runtime.log.error({ err: error, tenantId: tenant.id }, 'site delivery start failed');
-    }
-  }
-}

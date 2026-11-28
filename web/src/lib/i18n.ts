@@ -1471,7 +1471,7 @@ const DE: Messages = {
     previewOpened: 'Vorschau geöffnet. Der Link gilt zwei Stunden und zeigt genau diesen Build.',
     previewNeedsBuild: 'Erst ein erfolgreicher Build lässt sich ansehen.',
     previewLocalOnly:
-      'Für diese lokale Variante gibt es keinen Vorschau-Link — sie läuft nur auf dem Server. Publizieren Sie sie, oder stellen Sie das Ziel auf Tailnet.',
+      'Für diese lokale Variante gibt es keinen Vorschau-Link und auch keinen Freigabe-Link auf die Seite — sie läuft nur auf dem Server. Auch Veröffentlichen hilft nicht: der einzige Ausweg ist, das Ziel auf Tailnet zu stellen.',
     deliveryOpenAction: 'Seite öffnen',
     deliveryCopyFailed: 'Adresse konnte nicht kopiert werden. Markieren Sie sie von Hand.',
     publishAction: 'Veröffentlichen',
@@ -2265,7 +2265,7 @@ const EN: Messages = {
     previewOpened: 'Preview opened. The link is valid for two hours and covers exactly this build.',
     previewNeedsBuild: 'A successful build is required first.',
     previewLocalOnly:
-      'A local variant has no preview link — it runs on the server only. Publish it, or switch the target to tailnet.',
+      'A local variant has no preview link and no approval link to the page either — it runs on the server only. Publishing does not help: the only way out is to switch the target to tailnet.',
     publishAction: 'Publish',
     publishing: 'Publishing …',
     publishBlocked: 'Publishing needs a successful build and the client approval.',

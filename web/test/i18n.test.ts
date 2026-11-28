@@ -57,6 +57,19 @@ describe('i18n catalogue', () => {
     assert.notEqual(getMessages('de'), getMessages('en'));
   });
 
+  it('does not offer publishing as a way out of a local variant', () => {
+    // `delivery.publicUrl()` answers null for `static` on purpose, and the
+    // approval link carries `preview_url: null` for it. "Publish it" would
+    // therefore send someone to a release whose page nobody can look at; the
+    // only honest way out is switching the target.
+    for (const locale of ['de', 'en'] as const) {
+      const text = getMessages(locale).websites.previewLocalOnly.toLowerCase();
+      assert.match(text, /tailnet/, locale);
+      assert.doesNotMatch(text, /^(?!.*(nicht|not)).*publizieren|publish it/, locale);
+      assert.match(text, /(hilft nicht|does not help)/, locale);
+    }
+  });
+
   it('carries the shell and form texts in both languages', () => {
     for (const locale of ['de', 'en'] as const) {
       const messages = getMessages(locale);

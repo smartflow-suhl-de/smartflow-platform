@@ -185,6 +185,60 @@ export function prepareBuildRoot(options: {
  * a line around the tenant databases, which is where an accident would hurt
  * most.
  */
+/**
+ * Old builds of a site go first; the live build and an open approval are kept.
+ *
+ * Only the *latest* release is protected. Every release row used to protect its
+ * build, so each publish added one build no cleanup could touch: after forty
+ * versions the site carried forty keeps, the oldest design version stayed
+ * referenced by a build forever and its delete route answered "a build was made
+ * from this design version" for good. A superseded release is history, not the
+ * product - the live one is what a visitor sees.
+ */
+export function applyRetentionRows(database: Db, siteId: string, keep: number): void {
+  const protectedIds = new Set<string>();
+  const live = database
+    .prepare(
+      `select build_id from web_releases
+        where site_id = ? order by published_at desc, id desc limit 1`,
+    )
+    .get(siteId) as { build_id: string } | undefined;
+  if (live) protectedIds.add(live.build_id);
+  // A link that is still under review must keep working after a rebuild.
+  for (const row of database
+    .prepare(
+      `select build_id from web_approvals
+        where site_id = ? and state in ('open','approved')`,
+    )
+    .all(siteId) as Array<{ build_id: string }>) {
+    protectedIds.add(row.build_id);
+  }
+  const builds = database
+    .prepare(
+      `select id from web_builds where site_id = ? and status = 'ok'
+        order by created_at desc, id desc`,
+    )
+    .all(siteId) as Array<{ id: string }>;
+  let kept = 0;
+  for (const build of builds) {
+    if (protectedIds.has(build.id)) continue;
+    kept += 1;
+    if (kept <= keep) continue;
+    const row = database
+      .prepare('select artifact_dir from web_build_artifacts where build_id = ?')
+      .get(build.id) as { artifact_dir: string } | undefined;
+    if (row) rmSync(row.artifact_dir, { recursive: true, force: true });
+    database.prepare('delete from web_build_artifacts where build_id = ?').run(build.id);
+    // A superseded release names this build. It goes first so the reason for
+    // dropping the build is visible here and not only in the cascade.
+    database.prepare('delete from web_releases where build_id = ?').run(build.id);
+    // The build row goes too. It is not an audit object - the artifact is the
+    // product and it is reproducible - but leaving it behind would keep its
+    // design version undeletable and fill the database with rows nobody reads.
+    database.prepare("delete from web_builds where id = ? and status = 'ok'").run(build.id);
+  }
+}
+
 export function createSiteBuilds(runtime: Runtime): SiteBuilds {
   const { log } = runtime;
   const buildsRoot = join(runtime.config.dataDir, 'builds');
@@ -221,45 +275,8 @@ export function createSiteBuilds(runtime: Runtime): SiteBuilds {
     return join(buildsRoot, tenantId, buildId);
   }
 
-  /** Old builds of a site go first; the release and an open approval are kept. */
   function applyRetention(database: Db, siteId: string): void {
-    const protectedIds = new Set(
-      (
-        database
-          .prepare('select build_id from web_releases where site_id = ?')
-          .all(siteId) as Array<{ build_id: string }>
-      ).map((row) => row.build_id),
-    );
-    // A link that is still under review must keep working after a rebuild.
-    for (const row of database
-      .prepare(
-        `select build_id from web_approvals
-          where site_id = ? and state in ('open','approved')`,
-      )
-      .all(siteId) as Array<{ build_id: string }>) {
-      protectedIds.add(row.build_id);
-    }
-    const builds = database
-      .prepare(
-        `select id from web_builds where site_id = ? and status = 'ok'
-          order by created_at desc, id desc`,
-      )
-      .all(siteId) as Array<{ id: string }>;
-    let kept = 0;
-    for (const build of builds) {
-      if (protectedIds.has(build.id)) continue;
-      kept += 1;
-      if (kept <= keepPerSite) continue;
-      const row = database
-        .prepare('select artifact_dir from web_build_artifacts where build_id = ?')
-        .get(build.id) as { artifact_dir: string } | undefined;
-      if (row) rmSync(row.artifact_dir, { recursive: true, force: true });
-      database.prepare('delete from web_build_artifacts where build_id = ?').run(build.id);
-      // The build row goes too. It is not an audit object - the artifact is the
-      // product and it is reproducible - but leaving it behind would keep its
-      // design version undeletable and fill the database with rows nobody reads.
-      database.prepare("delete from web_builds where id = ? and status = 'ok'").run(build.id);
-    }
+    applyRetentionRows(database, siteId, keepPerSite);
   }
 
   /** Builds that were running when the process died would hang forever. */
@@ -653,9 +670,15 @@ export function createSiteBuilds(runtime: Runtime): SiteBuilds {
     if (running || closed) return;
     if (!ready) {
       // Keep polling instead of falling silent: an image that brings the missing
-      // dependencies must be enough, without waiting for the next restart.
-      schedule(1_000);
-      return;
+      // dependencies must be enough, without waiting for the next restart. The
+      // poll has to re-check, though - `ready` was only ever set at construction,
+      // so the loop promised something it could not deliver.
+      prepareRoot();
+      if (!ready) {
+        schedule(1_000);
+        return;
+      }
+      log.info({}, 'site build worker is ready after all');
     }
     running = true;
     let pending = false;
@@ -810,13 +833,12 @@ export function createSiteBuilds(runtime: Runtime): SiteBuilds {
     async close() {
       closed = true;
       if (timer) clearTimeout(timer);
-      const killing = [...children.values()];
-      children.clear();
-      for (const child of killing) {
+      for (const child of [...children.values()]) {
+        // `killTree` ends the child; its `close` handler still runs and settles
+        // the row, which is why it is guarded. Stripping the listeners here used
+        // to remove exactly that handler and the `error` fallback, so `settle`
+        // never ran and its promise never resolved.
         killTree(child, 'SIGKILL');
-        // The exit handler still runs and settles the row; it is guarded above,
-        // so this only has to avoid leaving a promise hanging.
-        child.removeAllListeners();
       }
     },
   };
