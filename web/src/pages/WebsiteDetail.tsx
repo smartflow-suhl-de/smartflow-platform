@@ -14,10 +14,13 @@ import { formatApiError, formatDateTime, type Locale, type Messages } from '../l
 import {
   approvalStateTone,
   canPublish,
+  deliveryUrlState,
+  previewState,
   formatBuildDuration,
   siteStatusTone,
 } from '../lib/websites';
 import { navigate } from '../lib/router';
+import { WebsiteDesignCard } from './WebsiteDesignCard';
 import type {
   Role,
   WebsiteApproval,
@@ -46,14 +49,20 @@ export function WebsiteDetailPage({ siteId, role, locale, messages }: WebsiteDet
   const [busy, setBusy] = useState<string | null>(null);
   const [approvalLink, setApprovalLink] = useState<WebsiteApprovalLink | null>(null);
   const [copied, setCopied] = useState(false);
+  const [siteCopied, setSiteCopied] = useState(false);
   const [pendingDelete, setPendingDelete] = useState(false);
 
   const [goal, setGoal] = useState('');
   const [pageList, setPageList] = useState('/, /kontakt');
 
+  /**
+   * `quiet` leaves the spinner alone. A card that triggered the reload keeps its
+   * textareas and its confirmation; `onBuildQueued={load}` used to unmount the
+   * design card and wipe a half-typed spec.
+   */
   const load = useCallback(
-    (signal?: AbortSignal) => {
-      setLoading(true);
+    (signal?: AbortSignal, options: { quiet?: boolean } = {}) => {
+      if (options.quiet !== true) setLoading(true);
       setError(null);
       Promise.all([
         api.getWebsite(siteId, signal),
@@ -89,6 +98,11 @@ export function WebsiteDetailPage({ siteId, role, locale, messages }: WebsiteDet
     lastBuild === null
       ? null
       : (approvals.find((entry) => entry.build_id === lastBuild.id) ?? null);
+  const preview = previewState(lastBuild, { deployTarget: detail?.deploy_target ?? null });
+  const urlState = deliveryUrlState({
+    url: detail?.url ?? null,
+    deploy_target: detail?.deploy_target ?? null,
+  });
   const publishable = canPublish(role, lastBuild, approvals, {
     requireApproval: detail?.require_approval !== false,
     released: detail?.release?.build_id === lastBuild?.id,
@@ -124,6 +138,58 @@ export function WebsiteDetailPage({ siteId, role, locale, messages }: WebsiteDet
       setError(formatApiError(err, locale));
     } finally {
       setBusy(null);
+    }
+  }
+
+  async function handlePreview(): Promise<void> {
+    setBusy('preview');
+    setError(null);
+    setFeedback(null);
+    // The tab has to be opened before the first `await`: a popup that appears
+    // after a network round trip is no longer a response to the click, so the
+    // blocker swallows it and the button looks broken. It stays blank until the
+    // link arrives, and is closed again when there is no link to show.
+    const tab = window.open('', '_blank');
+    try {
+      const link = await api.createWebsitePreview(siteId);
+      if (tab) {
+        // `noopener` cannot be set at open time without losing the handle, so
+        // the reference is dropped instead of handing the tab one.
+        tab.opener = null;
+        tab.location.replace(link.preview_url);
+      }
+      setFeedback(messages.websites.previewOpened);
+    } catch (err) {
+      tab?.close();
+      // No successful build yet is the common case, not a failure of the panel.
+      if (err instanceof ApiError && err.status === 409) {
+        setError(messages.websites.previewNeedsBuild);
+      } else {
+        setError(formatApiError(err, locale));
+      }
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  /**
+   * The delivery address is a link that survives the panel: whoever looks at the
+   * site wants to hand it to a customer, so open and copy live next to it rather
+   * than only in the browser's address bar.
+   */
+  async function handleOpenSite(): Promise<void> {
+    if (!detail || !detail.url) return;
+    window.open(detail.url, '_blank', 'noopener,noreferrer');
+  }
+
+  async function handleCopySite(): Promise<void> {
+    if (!detail || !detail.url) return;
+    try {
+      await navigator.clipboard.writeText(detail.url);
+      setSiteCopied(true);
+      window.setTimeout(() => setSiteCopied(false), 2_000);
+    } catch {
+      setError(messages.websites.deliveryCopyFailed);
     }
   }
 
@@ -245,6 +311,22 @@ export function WebsiteDetailPage({ siteId, role, locale, messages }: WebsiteDet
             </Button>
             <Button
               variant="secondary"
+              disabled={busy !== null || preview !== 'ready'}
+              title={
+                preview === 'ready'
+                  ? undefined
+                  : preview === 'local-only'
+                    ? messages.websites.previewLocalOnly
+                    : messages.websites.previewNeedsBuild
+              }
+              onClick={() => void handlePreview()}
+            >
+              {busy === 'preview'
+                ? messages.websites.previewStarting
+                : messages.websites.previewAction}
+            </Button>
+            <Button
+              variant="secondary"
               disabled={busy !== null || !lastBuildOk}
               title={lastBuildOk ? undefined : messages.websites.approvalNeedsBuild}
               onClick={() => void handleRequestApproval()}
@@ -302,6 +384,42 @@ export function WebsiteDetailPage({ siteId, role, locale, messages }: WebsiteDet
             </div>
           </Card>
         ) : null}
+
+        <Card>
+          <CardHeader
+            title={messages.websites.deliveryUrlTitle}
+            meta={urlState === 'ready' ? messages.websites.approvalLinkHint : undefined}
+          />
+          <div className="sf-card-body">
+            {urlState === 'ready' ? (
+              <>
+                <p className="sf-card-text">
+                  <a
+                    className="numeric"
+                    href={detail.url ?? undefined}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {detail.url}
+                  </a>
+                </p>
+                <div className="sf-page-actions">
+                  <Button variant="secondary" onClick={() => void handleOpenSite()}>
+                    {messages.websites.deliveryOpenAction}
+                  </Button>
+                  <Button variant="ghost" onClick={() => void handleCopySite()}>
+                    {siteCopied ? messages.websites.copied : messages.websites.copyLink}
+                  </Button>
+                </div>
+                <p className="sf-card-text">{messages.websites.deliveryUrlHint}</p>
+              </>
+            ) : urlState === 'local-only' ? (
+              <p className="sf-card-text">{messages.websites.deliveryUrlLocalOnly}</p>
+            ) : (
+              <p className="sf-card-text">{messages.websites.deliveryUrlMissing}</p>
+            )}
+          </div>
+        </Card>
 
         <div className="sf-settings-grid">
           <Card>
@@ -469,6 +587,14 @@ export function WebsiteDetailPage({ siteId, role, locale, messages }: WebsiteDet
               </p>
             </div>
           </Card>
+
+          <WebsiteDesignCard
+            siteId={siteId}
+            role={role}
+            locale={locale}
+            messages={messages}
+            onBuildQueued={() => load(undefined, { quiet: true })}
+          />
 
           <Card>
             <CardHeader title={messages.websites.aiTitle} meta={messages.websites.aiHint} />

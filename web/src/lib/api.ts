@@ -1,5 +1,13 @@
 import type {
   PublicApproval,
+  WebsiteDesignCheck,
+  WebsiteDesignFile,
+  WebsiteDesignSource,
+  WebsiteDesignSpec,
+  WebsiteDesignSpecInput,
+  WebsiteDesignSpecList,
+  WebsiteDesignSpecSummary,
+  WebsiteDesignTokens,
   Website,
   WebsiteAiJob,
   WebsiteApproval,
@@ -12,6 +20,7 @@ import type {
   WebsiteListItem,
   WebsiteListResponse,
   WebsitePage,
+  WebsitePreviewLink,
   WebsiteSettings,
   WebsiteStatus,
   WebsiteSummary,
@@ -231,6 +240,9 @@ function parseWebsiteDetail(raw: unknown): WebsiteDetail {
     raw.open_approval == null ? null : (raw.open_approval as WebsiteDetail['open_approval']);
   return {
     ...site,
+    // A site without an address answers nothing yet; the panel says so instead of
+    // offering a dead link.
+    url: raw.url == null ? null : asString(raw.url, 'website.url'),
     client,
     pages_count: asNumber(raw.pages_count, 'website.pages_count'),
     last_build: raw.last_build == null ? null : parseWebsiteBuildSummary(raw.last_build),
@@ -266,6 +278,7 @@ function parseWebsiteBuild(raw: unknown): WebsiteBuild {
     id: asString(raw.id, 'build.id'),
     site_id: asString(raw.site_id, 'build.site_id'),
     trigger: asString(raw.trigger, 'build.trigger'),
+    design_spec_id: asWebsiteNullableString(raw.design_spec_id, 'build.design_spec_id'),
     status: raw.status,
     duration_ms: asWebsiteNullableNumber(raw.duration_ms, 'build.duration_ms'),
     error_file: asWebsiteNullableString(raw.error_file, 'build.error_file'),
@@ -289,6 +302,62 @@ function parseWebsiteApproval(raw: unknown): WebsiteApproval {
     expires_at: asString(raw.expires_at, 'approval.expires_at'),
     decided_at: asWebsiteNullableString(raw.decided_at, 'approval.decided_at'),
     created_at: asString(raw.created_at, 'approval.created_at'),
+  };
+}
+
+function isWebsiteDesignSource(value: unknown): value is WebsiteDesignSource {
+  return value === 'upload' || value === 'designer' || value === 'builtin';
+}
+
+function asStringRecord(value: unknown, label: string): Record<string, string> {
+  if (!isRecord(value)) throw new ApiError(500, 'invalid_response', `Expected object for ${label}`);
+  const out: Record<string, string> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    out[key] = asString(entry, `${label}.${key}`);
+  }
+  return out;
+}
+
+function asStringList(value: unknown, label: string): string[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) {
+    throw new ApiError(500, 'invalid_response', `Expected list for ${label}`);
+  }
+  return value.map((entry, index) => asString(entry, `${label}[${index}]`));
+}
+
+function parseDesignTokens(raw: unknown): WebsiteDesignTokens {
+  if (!isRecord(raw)) throw new ApiError(500, 'invalid_response', 'Invalid design tokens');
+  return {
+    light: asStringRecord(raw.light, 'tokens.light'),
+    dark: asStringRecord(raw.dark, 'tokens.dark'),
+  };
+}
+
+function parseWebsiteDesignSpecSummary(raw: unknown): WebsiteDesignSpecSummary {
+  if (!isRecord(raw) || !isWebsiteDesignSource(raw.source)) {
+    throw new ApiError(500, 'invalid_response', 'Invalid design version payload');
+  }
+  return {
+    id: asString(raw.id, 'design.id'),
+    site_id: asString(raw.site_id, 'design.site_id'),
+    version: asString(raw.version, 'design.version'),
+    source: raw.source,
+    created_by: asString(raw.created_by, 'design.created_by'),
+    created_at: asString(raw.created_at, 'design.created_at'),
+    problems: asStringList(raw.problems, 'design.problems'),
+  };
+}
+
+function parseWebsiteDesignSpec(raw: unknown): WebsiteDesignSpec {
+  const summary = parseWebsiteDesignSpecSummary(raw);
+  if (!isRecord(raw)) throw new ApiError(500, 'invalid_response', 'Invalid design version payload');
+  return {
+    ...summary,
+    product_md: asString(raw.product_md, 'design.product_md'),
+    design_md: asString(raw.design_md, 'design.design_md'),
+    design_json: asString(raw.design_json, 'design.design_json'),
+    tokens: parseDesignTokens(raw.tokens),
   };
 }
 
@@ -346,6 +415,7 @@ function parsePublicApproval(raw: unknown): PublicApproval {
         }))
       : [],
     comment: asWebsiteNullableString(raw.comment, 'public.comment'),
+    preview_url: asWebsiteNullableString(raw.preview_url, 'public.preview_url'),
   };
 }
 
@@ -1288,11 +1358,13 @@ export const api = {
     return raw.items.map(parseWebsiteBuild);
   },
 
-  async queueWebsiteBuild(id: string): Promise<WebsiteBuild> {
+  async queueWebsiteBuild(id: string, designSpecId?: string | null): Promise<WebsiteBuild> {
     return parseWebsiteBuild(
       await requestJson(`/websites/${encodeURIComponent(id)}/builds`, {
         method: 'POST',
-        body: {},
+        // Naming a version pins the build to it; omitting it lets the server
+        // pick the newest one.
+        body: designSpecId ? { design_spec_id: designSpecId } : {},
       }),
     );
   },
@@ -1305,6 +1377,105 @@ export const api = {
     return raw.items.map(parseWebsiteApproval);
   },
 
+  /** All design versions of a website, newest first. */
+  async websiteDesignSpecs(id: string, signal?: AbortSignal): Promise<WebsiteDesignSpecList> {
+    const raw = await requestJson(`/websites/${encodeURIComponent(id)}/design-specs`, { signal });
+    if (!isRecord(raw) || !Array.isArray(raw.items)) {
+      throw new ApiError(500, 'invalid_response', 'Invalid design version list');
+    }
+    return {
+      items: raw.items.map(parseWebsiteDesignSpecSummary),
+      latest: raw.latest === null ? null : parseWebsiteDesignSpecSummary(raw.latest),
+    };
+  },
+
+  async websiteDesignSpec(
+    id: string,
+    specId: string,
+    signal?: AbortSignal,
+  ): Promise<WebsiteDesignSpec> {
+    return parseWebsiteDesignSpec(
+      await requestJson(
+        `/websites/${encodeURIComponent(id)}/design-specs/${encodeURIComponent(specId)}`,
+        { signal },
+      ),
+    );
+  },
+
+  /** Checks a spec without storing it; a broken design never becomes a version. */
+  async validateWebsiteDesignSpec(
+    id: string,
+    input: WebsiteDesignSpecInput,
+  ): Promise<WebsiteDesignCheck> {
+    const raw = await requestJson(`/websites/${encodeURIComponent(id)}/design-specs/validate`, {
+      method: 'POST',
+      body: input,
+    });
+    if (!isRecord(raw)) throw new ApiError(500, 'invalid_response', 'Invalid design check payload');
+    return {
+      ok: raw.ok === true,
+      problems: asStringList(raw.problems, 'check.problems'),
+      tokens: parseDesignTokens(raw.tokens),
+      typography: isRecord(raw.typography)
+        ? {
+            body: asString(raw.typography.body, 'check.typography.body'),
+            display: asString(raw.typography.display, 'check.typography.display'),
+          }
+        : { body: '', display: '' },
+    };
+  },
+
+  async saveWebsiteDesignSpec(
+    id: string,
+    input: WebsiteDesignSpecInput,
+  ): Promise<WebsiteDesignSpecSummary> {
+    return parseWebsiteDesignSpecSummary(
+      await requestJson(`/websites/${encodeURIComponent(id)}/design-specs`, {
+        method: 'POST',
+        body: input,
+      }),
+    );
+  },
+
+  async deleteWebsiteDesignSpec(id: string, specId: string): Promise<void> {
+    await requestJson(
+      `/websites/${encodeURIComponent(id)}/design-specs/${encodeURIComponent(specId)}`,
+      { method: 'DELETE' },
+    );
+  },
+
+  /** The three files a build writes for this version. */
+  async websiteDesignFiles(id: string, specId: string): Promise<WebsiteDesignFile[]> {
+    const raw = await requestJson(
+      `/websites/${encodeURIComponent(id)}/design-specs/${encodeURIComponent(specId)}/files`,
+    );
+    if (!isRecord(raw) || !Array.isArray(raw.files)) {
+      throw new ApiError(500, 'invalid_response', 'Invalid design file list');
+    }
+    return raw.files.map((entry) => {
+      if (!isRecord(entry)) throw new ApiError(500, 'invalid_response', 'Invalid design file');
+      return {
+        path: asString(entry.path, 'file.path'),
+        content: asString(entry.content, 'file.content'),
+      };
+    });
+  },
+
+  async createWebsiteDesignExamples(
+    id: string,
+    specId: string,
+  ): Promise<{ created: string[]; routes: string[] }> {
+    const raw = await requestJson(
+      `/websites/${encodeURIComponent(id)}/design-specs/${encodeURIComponent(specId)}/examples`,
+      { method: 'POST', body: {} },
+    );
+    if (!isRecord(raw)) throw new ApiError(500, 'invalid_response', 'Invalid example payload');
+    return {
+      created: asStringList(raw.created, 'examples.created'),
+      routes: asStringList(raw.routes, 'examples.routes'),
+    };
+  },
+
   async createWebsiteApproval(
     id: string,
     input: { build_id: string; recipient?: string; expires_in_days?: number },
@@ -1315,6 +1486,22 @@ export const api = {
         body: input,
       }),
     );
+  },
+
+  async createWebsitePreview(
+    id: string,
+    input: { build_id?: string } = {},
+  ): Promise<WebsitePreviewLink> {
+    const raw = await requestJson(`/websites/${encodeURIComponent(id)}/preview`, {
+      method: 'POST',
+      body: input,
+    });
+    if (!isRecord(raw)) throw new ApiError(500, 'invalid_response', 'Invalid preview payload');
+    return {
+      build_id: asString(raw.build_id, 'preview.build_id'),
+      preview_url: asString(raw.preview_url, 'preview.preview_url'),
+      expires_at: asString(raw.expires_at, 'preview.expires_at'),
+    };
   },
 
   async publishWebsite(id: string, buildId: string): Promise<{ version: string }> {

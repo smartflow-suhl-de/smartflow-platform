@@ -14,13 +14,16 @@ import {
 import {
   MAX_JOB_GOAL,
   MAX_PAGES_PER_JOB,
+  errorSchema,
   optionalText,
   parseLimit,
   tenantIdFromBody,
   type Runtime,
 } from './runtime.ts';
+import { queueBuild, skipWhenActive } from './build-queue.ts';
+import type { SiteBuilds } from './build-worker.ts';
 
-export function registerPipeline(runtime: Runtime): void {
+export function registerPipeline(runtime: Runtime, builds: SiteBuilds): void {
   // --- Builds --------------------------------------------------------------
 
   runtime.app.get<{ Params: { siteId: string }; Querystring: { limit?: string } }>(
@@ -44,7 +47,10 @@ export function registerPipeline(runtime: Runtime): void {
     },
   );
 
-  runtime.app.post<{ Params: { siteId: string }; Body: { trigger?: string } }>(
+  runtime.app.post<{
+    Params: { siteId: string };
+    Body: { trigger?: string; design_spec_id?: string };
+  }>(
     '/websites/:siteId/builds',
     {
       preHandler: runtime.app.requireRole('tenant_admin', 'employee', 'operator'),
@@ -53,29 +59,35 @@ export function registerPipeline(runtime: Runtime): void {
         body: {
           type: 'object',
           additionalProperties: false,
-          properties: { trigger: { type: 'string', enum: ['manual', 'ai'] } },
+          properties: {
+            trigger: { type: 'string', enum: ['manual', 'ai'] },
+            // Pins the build to one design version; without it the build uses
+            // the newest spec or, if the site has none, the plain template.
+            design_spec_id: { type: 'string', maxLength: 64 },
+          },
         },
+        response: { 422: errorSchema },
       },
     },
     async (request, reply) => {
       const database = runtime.tenantDatabase(request);
       const site = requireSite(database, request.params.siteId);
-      const active = database
-        .prepare(
-          "select id from web_builds where site_id = ? and status in ('queued','running') limit 1",
-        )
-        .get(site.id) as { id: string } | undefined;
-      if (active) throw invalidState('A build for this website is already running.');
-
-      const id = newId('bld');
-      database
-        .prepare(
-          `insert into web_builds (id, site_id, trigger, status, created_at)
-           values (?, ?, ?, 'queued', ?)`,
-        )
-        .run(id, site.id, request.body.trigger ?? 'manual', runtime.now().toISOString());
+      const build = queueBuild(database, {
+        siteId: site.id,
+        // The schema already restricts this to the two literals; the cast is the
+        // missing link between the JSON schema and the TypeScript type.
+        trigger: (request.body.trigger ?? 'manual') as 'manual' | 'ai',
+        ...(request.body.design_spec_id === undefined
+          ? {}
+          : { designSpecId: request.body.design_spec_id }),
+        now: runtime.now().toISOString(),
+        onActive: skipWhenActive,
+      });
+      // The worker runs in this process, so queueing is enough: no poll interval
+      // and no runner token are involved.
+      builds.kick();
       reply.code(202);
-      return database.prepare('select * from web_builds where id = ?').get(id);
+      return build;
     },
   );
 
@@ -109,6 +121,8 @@ export function registerPipeline(runtime: Runtime): void {
       database
         .prepare("update web_builds set status = 'cancelled', finished_at = ? where id = ?")
         .run(runtime.now().toISOString(), build.id);
+      // The row is already final; this only stops the child from burning time.
+      builds.cancel(build.id);
       return database.prepare('select * from web_builds where id = ?').get(build.id);
     },
   );
@@ -291,6 +305,7 @@ export function registerPipeline(runtime: Runtime): void {
           timestamp,
           timestamp,
         );
+      builds.kick();
       reply.code(202);
       return {
         id,

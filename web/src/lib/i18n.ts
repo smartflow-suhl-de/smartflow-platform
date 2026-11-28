@@ -4,6 +4,7 @@ import type {
   TenantStatus,
   WebsiteApprovalState,
   WebsiteBuildStatus,
+  WebsiteDesignSource,
   WebsitePageOrigin,
   WebsiteStatus,
 } from './types';
@@ -668,6 +669,17 @@ export interface Messages {
     copyLink: string;
     copied: string;
     copyFailed: string;
+    deliveryUrlTitle: string;
+    deliveryUrlHint: string;
+    deliveryUrlMissing: string;
+    deliveryUrlLocalOnly: string;
+    previewAction: string;
+    previewStarting: string;
+    previewOpened: string;
+    previewNeedsBuild: string;
+    previewLocalOnly: string;
+    deliveryOpenAction: string;
+    deliveryCopyFailed: string;
     publishAction: string;
     publishing: string;
     publishBlocked: string;
@@ -683,6 +695,36 @@ export interface Messages {
     aiQueued: string;
     aiBudget: string;
     aiRunnerNote: string;
+    designTitle: string;
+    designHint: string;
+    designEmpty: string;
+    designProductLabel: string;
+    designMdLabel: string;
+    designJsonLabel: string;
+    designValidate: string;
+    designValidating: string;
+    designSave: string;
+    designSaving: string;
+    designValid: (count: number) => string;
+    designProblems: string;
+    designVersion: (version: string) => string;
+    designSourceLabels: Record<WebsiteDesignSource, string>;
+    designCreated: (version: string) => string;
+    designBuild: string;
+    designBuilding: string;
+    designBuildQueued: (version: string) => string;
+    designExamples: string;
+    designExamplesCreated: (count: number) => string;
+    designExamplesNone: string;
+    designFiles: string;
+    designFilesHint: string;
+    designDelete: string;
+    designDeleteTitle: (version: string) => string;
+    designDeleteBody: string;
+    designDeleteBlocked: string;
+    designVersions: string;
+    designVersionsEmpty: string;
+    designChars: (chars: number, max: number) => string;
     deleteAction: string;
     deleteTitle: (name: string) => string;
     deleteBody: string;
@@ -694,6 +736,8 @@ export interface Messages {
     intro: string;
     changesTitle: string;
     noPages: string;
+    openPreview: string;
+    previewMissing: string;
     stateOpen: string;
     stateApproved: string;
     stateChanges: string;
@@ -1415,6 +1459,21 @@ const DE: Messages = {
     copyLink: 'Kopieren',
     copied: 'Kopiert',
     copyFailed: 'Kopieren nicht möglich. Markieren Sie den Link von Hand.',
+    deliveryUrlTitle: 'Adresse',
+    deliveryUrlHint:
+      'Wird ausgeliefert, sobald eine Freigabe vorliegt oder ein Build veröffentlicht ist.',
+    deliveryUrlMissing:
+      'Noch nicht veröffentlicht — die Adresse antwortet erst nach Freigabe oder Livegang.',
+    deliveryUrlLocalOnly:
+      'Diese Website läuft als lokale Variante: sie wird von der API nur auf 127.0.0.1 ausgeliefert und hat deshalb keine Adresse im Tailnet.',
+    previewAction: 'Vorschau öffnen',
+    previewStarting: 'Vorschau wird erzeugt …',
+    previewOpened: 'Vorschau geöffnet. Der Link gilt zwei Stunden und zeigt genau diesen Build.',
+    previewNeedsBuild: 'Erst ein erfolgreicher Build lässt sich ansehen.',
+    previewLocalOnly:
+      'Für diese lokale Variante gibt es keinen Vorschau-Link und auch keinen Freigabe-Link auf die Seite — sie läuft nur auf dem Server. Auch Veröffentlichen hilft nicht: der einzige Ausweg ist, das Ziel auf Tailnet zu stellen.',
+    deliveryOpenAction: 'Seite öffnen',
+    deliveryCopyFailed: 'Adresse konnte nicht kopiert werden. Markieren Sie sie von Hand.',
     publishAction: 'Veröffentlichen',
     publishing: 'Wird veröffentlicht …',
     publishBlocked:
@@ -1432,6 +1491,39 @@ const DE: Messages = {
     aiBudget: 'Das Monatsbudget für KI-Läufe ist ausgeschöpft.',
     aiRunnerNote:
       'Der Auftrag liegt in der Warteschlange, bis ein Runner ihn abholt — die Plattform selbst ruft kein Modell auf.',
+    designTitle: 'Design',
+    designHint:
+      'Die drei Dateien einer Impeccable-Vorlage: PRODUCT.md, DESIGN.md und .impeccable/design.json. Die Vorlage wird unverändert gespeichert, jeder Build schreibt daraus Farben, Typografie und Kantenradius.',
+    designEmpty:
+      'Noch keine Design-Version. Fügen Sie die drei Dateien ein und prüfen Sie sie, bevor Sie speichern.',
+    designProductLabel: 'PRODUCT.md',
+    designMdLabel: 'DESIGN.md',
+    designJsonLabel: '.impeccable/design.json',
+    designValidate: 'Prüfen',
+    designValidating: 'Wird geprüft …',
+    designSave: 'Als Version speichern',
+    designSaving: 'Wird gespeichert …',
+    designValid: (count) => `Vorlage gültig — ${count} Farbtoken je Modus, Kontrast geprüft.`,
+    designProblems: 'Hinweise',
+    designVersion: (version) => `Version ${version}`,
+    designSourceLabels: { upload: 'Eingespielt', designer: 'Design-Agent', builtin: 'Vorlage' },
+    designCreated: (version) => `Version ${version} gespeichert.`,
+    designBuild: 'Mit dieser Version bauen',
+    designBuilding: 'Wird eingereiht …',
+    designBuildQueued: (version) => `Build mit Version ${version} eingereiht.`,
+    designExamples: 'Beispielseiten anlegen',
+    designExamplesCreated: (count) => `${count} Beispielseiten angelegt.`,
+    designExamplesNone: 'Alle Beispielseiten sind schon vorhanden.',
+    designFiles: 'Erzeugte Dateien',
+    designFilesHint: 'Genau diese drei Dateien schreibt der Build.',
+    designDelete: 'Version löschen',
+    designDeleteTitle: (version) => `Version ${version} löschen?`,
+    designDeleteBody:
+      'Die Version wird entfernt. Ein Build, der aus ihr entstanden ist, bleibt erhalten und behält seinen Verweis.',
+    designDeleteBlocked: 'Diese Version wird von einem Build verwendet und bleibt erhalten.',
+    designVersions: 'Versionen',
+    designVersionsEmpty: 'Noch keine Version gespeichert.',
+    designChars: (chars, max) => `${chars} von ${max} Zeichen`,
     deleteAction: 'Website löschen',
     deleteTitle: (name) => `${name} löschen?`,
     deleteBody:
@@ -1445,6 +1537,9 @@ const DE: Messages = {
       'Bitte prüfen Sie die Seiten und geben Sie den Stand frei oder wünschen Sie eine Änderung. Es ist kein Konto nötig.',
     changesTitle: 'Seiten in diesem Entwurf',
     noPages: 'Dieser Entwurf enthält noch keine Seiten.',
+    openPreview: 'Gebaute Seite öffnen',
+    previewMissing:
+      'Die gebaute Seite ist noch nicht abrufbar. Bitte wenden Sie sich an die Agentur.',
     stateOpen: 'Offen',
     stateApproved: 'Freigegeben',
     stateChanges: 'Änderung gewünscht',
@@ -2158,6 +2253,19 @@ const EN: Messages = {
     copyLink: 'Copy',
     copied: 'Copied',
     copyFailed: 'Copy failed. Select the link and copy it manually.',
+    deliveryUrlTitle: 'Address',
+    deliveryUrlHint: 'Served once an approval exists or a build has been published.',
+    deliveryUrlMissing: 'Not published yet — the address answers only after approval or go-live.',
+    deliveryUrlLocalOnly:
+      'This website runs as a local variant: the API serves it on 127.0.0.1 only, so it has no tailnet address.',
+    deliveryOpenAction: 'Open site',
+    deliveryCopyFailed: 'Could not copy the address. Select it and copy it manually.',
+    previewAction: 'Open preview',
+    previewStarting: 'Creating preview …',
+    previewOpened: 'Preview opened. The link is valid for two hours and covers exactly this build.',
+    previewNeedsBuild: 'A successful build is required first.',
+    previewLocalOnly:
+      'A local variant has no preview link and no approval link to the page either — it runs on the server only. Publishing does not help: the only way out is to switch the target to tailnet.',
     publishAction: 'Publish',
     publishing: 'Publishing …',
     publishBlocked: 'Publishing needs a successful build and the client approval.',
@@ -2174,6 +2282,37 @@ const EN: Messages = {
     aiBudget: 'The monthly AI budget is used up.',
     aiRunnerNote:
       'The job waits in the queue until a runner picks it up — the platform itself never calls a model.',
+    designTitle: 'Design',
+    designHint:
+      'The three files of an Impeccable spec: PRODUCT.md, DESIGN.md and .impeccable/design.json. The spec is stored unchanged; every build writes colors, typography and corner radius from it.',
+    designEmpty: 'No design version yet. Paste the three files and check them before saving.',
+    designProductLabel: 'PRODUCT.md',
+    designMdLabel: 'DESIGN.md',
+    designJsonLabel: '.impeccable/design.json',
+    designValidate: 'Check',
+    designValidating: 'Checking …',
+    designSave: 'Save as version',
+    designSaving: 'Saving …',
+    designValid: (count) => `Spec is valid — ${count} color tokens per mode, contrast checked.`,
+    designProblems: 'Notes',
+    designVersion: (version) => `Version ${version}`,
+    designSourceLabels: { upload: 'Uploaded', designer: 'Design agent', builtin: 'Template' },
+    designCreated: (version) => `Version ${version} saved.`,
+    designBuild: 'Build with this version',
+    designBuilding: 'Queuing …',
+    designBuildQueued: (version) => `Build with version ${version} queued.`,
+    designExamples: 'Create example pages',
+    designExamplesCreated: (count) => `${count} example pages created.`,
+    designExamplesNone: 'All example pages already exist.',
+    designFiles: 'Generated files',
+    designFilesHint: 'These are exactly the three files the build writes.',
+    designDelete: 'Delete version',
+    designDeleteTitle: (version) => `Delete version ${version}?`,
+    designDeleteBody: 'The version is removed. A build made from it stays and keeps its reference.',
+    designDeleteBlocked: 'A build uses this version, so it is kept.',
+    designVersions: 'Versions',
+    designVersionsEmpty: 'No version saved yet.',
+    designChars: (chars, max) => `${chars} of ${max} characters`,
     deleteAction: 'Delete website',
     deleteTitle: (name) => `Delete ${name}?`,
     deleteBody:
@@ -2186,6 +2325,8 @@ const EN: Messages = {
     intro: 'Review the pages, then approve this version or ask for a change. No account is needed.',
     changesTitle: 'Pages in this draft',
     noPages: 'This draft has no pages yet.',
+    openPreview: 'Open the built page',
+    previewMissing: 'The built page is not reachable yet. Please contact the agency.',
     stateOpen: 'Open',
     stateApproved: 'Approved',
     stateChanges: 'Changes requested',

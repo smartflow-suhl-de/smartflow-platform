@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test, { beforeEach } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { OWN_WORKSPACE_ID } from '../../src/shared/contract.ts';
 import { createTestApp, type TestApp } from './helpers.ts';
 import {
   aiAttemptLimit,
@@ -300,6 +301,27 @@ test('operator routes need a session and the operator role', async (t) => {
     headers: { cookie: employee },
   });
   assert.equal(employeeResponse.statusCode, 403);
+});
+
+test('an invite cannot be bound to the operator workspace', async (t) => {
+  const ctx = await createTestApp();
+  t.after(() => ctx.close());
+  const cookie = await ctx.signIn();
+
+  // `ctx.tenants()` lists the own workspace so that workers sweep its database.
+  // It is not a customer tenant, so an invite bound to it would let a stranger
+  // walk into the operator's workspace.
+  const response = await ctx.app.inject({
+    method: 'POST',
+    url: '/api/v1/discovery/invites',
+    headers: { cookie },
+    payload: { customerName: 'Fremd GmbH', tenantId: OWN_WORKSPACE_ID },
+  });
+  assert.equal(response.statusCode, 422);
+  assert.equal(
+    (response.json() as { error: { fields?: Record<string, string> } }).error.fields?.tenantId,
+    'Unknown tenant.',
+  );
 });
 
 test('creating an invite returns the link once and stores only the token hash', async (t) => {

@@ -124,6 +124,16 @@ export function PublicApprovalPage({ tenantId, token, locale, messages }: Public
           <p className="sf-login-subtitle">{messages.approval.intro}</p>
 
           <div className="sf-stack" style={{ marginTop: 'var(--spacing-xl)' }}>
+            {approval.preview_url !== null ? (
+              <p className="sf-page-actions">
+                <a className="sf-text-link" href={approval.preview_url} rel="noreferrer noopener">
+                  {messages.approval.openPreview}
+                </a>
+              </p>
+            ) : (
+              <p className="sf-card-meta">{messages.approval.previewMissing}</p>
+            )}
+
             <Card>
               <CardHeader
                 title={messages.approval.changesTitle}

@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { createTestApp, type TestApp } from './helpers.ts';
 
@@ -111,6 +113,21 @@ async function createSite(session: Session, cookie: string, name = 'Hotel Zum An
   };
 }
 
+/** A client project: only a website that belongs to a customer wants an approval. */
+async function createClientSite(session: Session, cookie: string, name = 'Hotel Zum Anker') {
+  const client = await inject(session, cookie, 'POST', '/api/v1/websites/clients', {
+    name: 'Stadtmarketing Suhl',
+  });
+  assert.equal(client.statusCode, 201, client.payload);
+  const clientId = (client.json() as { id: string }).id;
+  const response = await inject(session, cookie, 'POST', '/api/v1/websites', {
+    name,
+    client_id: clientId,
+  });
+  assert.equal(response.statusCode, 201, response.payload);
+  return response.json() as { id: string; status: string };
+}
+
 function runnerHeaders(session: Session): Record<string, string> {
   return {
     'x-internal-token': session.ctx.internalToken,
@@ -137,17 +154,25 @@ test('without a session every website route answers 401', async (t) => {
   }
 });
 
-test('an operator without a tenant is refused, an employee may not publish or configure', async (t) => {
+test('an operator without a tenant works in the own website area, an employee may not publish or configure', async (t) => {
   const session = await setup(t);
   const site = await createSite(session, session.admin);
 
-  const operator = await inject(session, await session.ctx.signIn(), 'GET', '/api/v1/websites');
-  assert.equal(operator.statusCode, 403);
-  assert.equal((operator.json() as { error: { code: string } }).error.code, 'forbidden');
-  assert.equal(
-    (operator.json() as { error: { message: string } }).error.message,
-    'Select a tenant first.',
-  );
+  // No tenant selected: the operator is in the own workspace, not a 403. That
+  // area is separate from every customer database.
+  const operatorCookie = await session.ctx.signIn();
+  const list = await inject(session, operatorCookie, 'GET', '/api/v1/websites');
+  assert.equal(list.statusCode, 200);
+  assert.equal((list.json() as { total: number }).total, 0);
+
+  const own = await inject(session, operatorCookie, 'POST', '/api/v1/websites', {
+    name: 'Eigene Seite',
+  });
+  assert.equal(own.statusCode, 201, own.payload);
+
+  // A customer's site never shows up there.
+  const ownDetail = await inject(session, operatorCookie, 'GET', `/api/v1/websites/${site.id}`);
+  assert.equal(ownDetail.statusCode, 404);
 
   const forbidden: Array<['POST' | 'PUT' | 'PATCH', string, unknown]> = [
     ['POST', `/api/v1/websites/${site.id}/releases`, { build_id: 'bld_x' }],
@@ -310,7 +335,7 @@ test('the list paginates with a stable keyset cursor', async (t) => {
 
 test('a build must be finished and approved before it can go live', async (t) => {
   const session = await setup(t);
-  const site = await createSite(session, session.admin);
+  const site = await createClientSite(session, session.admin);
 
   const build = await inject(session, session.admin, 'POST', `/api/v1/websites/${site.id}/builds`, {
     trigger: 'ai',
@@ -374,10 +399,18 @@ test('a build must be finished and approved before it can go live', async (t) =>
     url: `/api/v1/public/websites/${session.tenantId}/approvals/${token}`,
   });
   assert.equal(publicView.statusCode, 200, publicView.payload);
-  const view = publicView.json() as { site: { name: string }; state: string; pages: unknown[] };
+  const view = publicView.json() as {
+    site: { name: string };
+    state: string;
+    pages: unknown[];
+    preview_url: string | null;
+  };
   assert.equal(view.site.name, 'Hotel Zum Anker');
   assert.equal(view.state, 'open');
   assert.ok(Array.isArray(view.pages));
+  // The client has to judge the built page, not a list of routes. Delivery is
+  // off in tests, so the field exists but is honestly null rather than a dead URL.
+  assert.ok('preview_url' in view, 'the approval page needs the built page');
 
   const decision = await session.ctx.app.inject({
     method: 'POST',
@@ -413,9 +446,42 @@ test('a build must be finished and approved before it can go live', async (t) =>
   assert.equal(deletion.statusCode, 409, 'a published website is not deleted');
 });
 
-test('a changed approval blocks publishing until the client approves again', async (t) => {
+test('an own website publishes without a client approval', async (t) => {
   const session = await setup(t);
   const site = await createSite(session, session.admin);
+
+  const build = await inject(
+    session,
+    session.admin,
+    'POST',
+    `/api/v1/websites/${site.id}/builds`,
+    {},
+  );
+  assert.equal(build.statusCode, 202, build.payload);
+  const buildId = (build.json() as { id: string }).id;
+  await inject(
+    session,
+    session.admin,
+    'POST',
+    `/api/v1/websites/${site.id}/builds/${buildId}/result`,
+    { status: 'ok' },
+    runnerHeaders(session),
+  );
+
+  const release = await inject(
+    session,
+    session.admin,
+    'POST',
+    `/api/v1/websites/${site.id}/releases`,
+    { build_id: buildId },
+  );
+  assert.equal(release.statusCode, 201, release.payload);
+  assert.equal((release.json() as { version: string }).version, 'v1');
+});
+
+test('a changed approval blocks publishing until the client approves again', async (t) => {
+  const session = await setup(t);
+  const site = await createClientSite(session, session.admin);
 
   const build = await inject(
     session,
@@ -655,6 +721,75 @@ test('only a tenant admin deletes a draft website, and deletion removes its chil
     .prepare('select count(*) as count from web_site_pages')
     .get() as { count: number };
   assert.equal(pages.count, 0, 'child rows go with the site');
+});
+
+test('deleting a site removes its build artifacts from disk, not only its rows', async (t) => {
+  const session = await setup(t);
+  const site = await createSite(session, session.admin);
+  const database = session.ctx.tenantDb(session.tenantId);
+
+  // A real artifact layout: the directory lives under the tenant's build root,
+  // and only its rows name it. Deleting those rows first made the files
+  // unreachable — customer HTML stayed readable on the volume forever.
+  const buildsRoot = join(session.ctx.dataDir, 'builds');
+  const now = new Date().toISOString();
+  const directories: string[] = [];
+  for (const suffix of ['one', 'two']) {
+    const buildId = `bld_delete_${suffix}`;
+    const directory = join(buildsRoot, session.tenantId, buildId, 'dist');
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(join(directory, 'index.html'), `<h1>${suffix}</h1>`);
+    directories.push(directory);
+    database
+      .prepare(
+        `insert into web_builds (id, site_id, trigger, status, created_at)
+         values (?, ?, 'manual', 'ok', ?)`,
+      )
+      .run(buildId, site.id, now);
+    database
+      .prepare(
+        `insert into web_build_artifacts (build_id, site_id, artifact_dir, files, bytes, hash, created_at)
+         values (?, ?, ?, 1, 10, 'hash', ?)`,
+      )
+      .run(buildId, site.id, directory, now);
+  }
+
+  const deleted = await inject(session, session.admin, 'DELETE', `/api/v1/websites/${site.id}`);
+  assert.equal(deleted.statusCode, 204);
+
+  for (const directory of directories) {
+    assert.equal(existsSync(directory), false, `artifact stayed behind: ${directory}`);
+  }
+  // The per-site directory that holds them is gone as well.
+  assert.equal(existsSync(join(buildsRoot, session.tenantId, site.id)), false);
+});
+
+test('a delete survives a filesystem that refuses to remove the artifacts', async (t) => {
+  const session = await setup(t);
+  const site = await createSite(session, session.admin);
+  const database = session.ctx.tenantDb(session.tenantId);
+
+  // Removal logs its own failures; a read-only volume must cost the files, not
+  // turn a delete into a 500 the panel cannot explain.
+  const buildsRoot = join(session.ctx.dataDir, 'builds');
+  const now = new Date().toISOString();
+  database
+    .prepare(
+      `insert into web_builds (id, site_id, trigger, status, created_at)
+       values ('bld_locked', ?, 'manual', 'ok', ?)`,
+    )
+    .run(site.id, now);
+  database
+    .prepare(
+      `insert into web_build_artifacts (build_id, site_id, artifact_dir, files, bytes, hash, created_at)
+       values ('bld_locked', ?, ?, 1, 10, 'hash', ?)`,
+    )
+    .run(site.id, join(buildsRoot, session.tenantId, 'bld_locked', 'dist'), now);
+
+  const deleted = await inject(session, session.admin, 'DELETE', `/api/v1/websites/${site.id}`);
+  assert.equal(deleted.statusCode, 204);
+  const gone = await inject(session, session.admin, 'GET', `/api/v1/websites/${site.id}`);
+  assert.equal(gone.statusCode, 404);
 });
 
 test('public approval links are rate limited per sender', async (t) => {
@@ -903,13 +1038,10 @@ test('an operator with an active tenant can access and manage websites for that 
 
   const operatorCookie = await session.ctx.signIn();
 
-  // Without selection -> 403 Select a tenant first.
+  // Without selection the own workspace is active: an empty list, not a 403.
   const before = await inject(session, operatorCookie, 'GET', '/api/v1/websites');
-  assert.equal(before.statusCode, 403);
-  assert.equal(
-    (before.json() as { error: { message: string } }).error.message,
-    'Select a tenant first.',
-  );
+  assert.equal(before.statusCode, 200);
+  assert.equal((before.json() as { total: number }).total, 0);
 
   // Operator selects tenant
   const chooseRes = await session.ctx.app.inject({
@@ -947,7 +1079,7 @@ test('an operator with an active tenant can access and manage websites for that 
   });
   assert.equal(settings.statusCode, 200);
 
-  // Clearing selection revokes access again
+  // Clearing selection returns to the own area, which holds no customer site.
   await session.ctx.app.inject({
     method: 'POST',
     url: '/api/v1/auth/tenant',
@@ -955,11 +1087,8 @@ test('an operator with an active tenant can access and manage websites for that 
     payload: { tenantId: null },
   });
   const after = await inject(session, operatorCookie, 'GET', '/api/v1/websites');
-  assert.equal(after.statusCode, 403);
-  assert.equal(
-    (after.json() as { error: { message: string } }).error.message,
-    'Select a tenant first.',
-  );
+  assert.equal(after.statusCode, 200);
+  assert.equal((after.json() as { total: number }).total, 0);
 });
 
 test('a tenant_admin of another tenant never sees websites of the chosen tenant', async (t) => {
@@ -996,4 +1125,25 @@ test('a tenant_admin of another tenant never sees websites of the chosen tenant'
   const opItems = (opList.json() as { items: { id: string }[] }).items;
   assert.equal(opItems.length, 1);
   assert.equal(opItems[0]!.id, siteB.id);
+});
+
+test('creating a site takes no delivery port and promises no address', async (t) => {
+  const session = await setup(t);
+  const created = await createSite(session, session.admin);
+  // One port range of 20 is shared by every tenant, and only deleting a site
+  // frees a slot again. A draft that is nothing but a row would take one of them
+  // for free, and any employee could exhaust the range for all tenants by
+  // creating empty websites.
+  assert.equal((created as { url?: unknown }).url, null);
+  const detail = await inject(session, session.admin, 'GET', `/api/v1/websites/${created.id}`);
+  assert.equal(detail.statusCode, 200, detail.payload);
+  const body = detail.json() as { url: string | null; internal_port?: number | null };
+  assert.equal(body.url, null, 'a draft has no address to advertise yet');
+  assert.equal(body.internal_port ?? null, null, 'no port before the first build');
+
+  // The same site keeps answering without one.
+  const list = await inject(session, session.admin, 'GET', '/api/v1/websites');
+  assert.equal(list.statusCode, 200, list.payload);
+  const items = (list.json() as { items: Array<{ id: string; url: string | null }> }).items;
+  assert.equal(items.find((item) => item.id === created.id)?.url ?? null, null);
 });

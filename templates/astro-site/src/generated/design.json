@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "typography": {
+    "body": "'Schibsted Grotesk', system-ui, sans-serif",
+    "display": "'Bricolage Grotesque', system-ui, sans-serif"
+  },
+  "rounded": "3px",
+  "spacing": "12px",
+  "colors": {
+    "light": {
+      "paper": "#f2efe7",
+      "paperRaised": "#faf8f2",
+      "surface": "#ffffff",
+      "ink": "#12161a",
+      "inkSoft": "#454c52",
+      "inkMuted": "#5f676d",
+      "line": "#ddd7c8",
+      "lineStrong": "#b9b2a0",
+      "cobalt": "#1e3bff",
+      "cobaltDeep": "#1428b8",
+      "signal": "#ff5a1f",
+      "good": "#0b7a53",
+      "warn": "#7a4a00",
+      "bad": "#bb2d1e"
+    },
+    "dark": {
+      "paper": "#0d1013",
+      "paperRaised": "#14181c",
+      "surface": "#171c21",
+      "ink": "#eef0ea",
+      "inkSoft": "#b5bcc2",
+      "inkMuted": "#98a1a8",
+      "line": "#262c31",
+      "lineStrong": "#3b434a",
+      "cobalt": "#6d84ff",
+      "cobaltDeep": "#4b62ff",
+      "signal": "#ff7a45",
+      "good": "#3ddb9f",
+      "warn": "#f0b447",
+      "bad": "#ff6b57"
+    }
+  }
+}

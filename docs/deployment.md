@@ -65,6 +65,33 @@ Zwei Fehlerquellen bei diesem zusammengesetzten Wert:
 - Das Tailscale-Image ist auf Version und Digest gepinnt (`deploy/tailscale/Dockerfile`);
   ein Update ist eine bewusste Änderung.
 
+### Websites ausliefern
+
+Jede Website läuft auf einem eigenen internen Port (`8801`…`8820`), damit sie eine eigene
+Origin hat und der Astro-Build `base: "/"` behalten kann. `tailscale serve` bildet diese
+Ports auf `8443`…`8462` am Knoten ab; erreichbar ist eine Website also unter
+`https://<SF_TS_NODE_NAME>.<SF_TAILNET_DOMAIN>:8443/`. Der Port steht an der Website in der
+Plattform, die Zuordnung in `deploy/tailscale/serve.json`.
+
+- Die Ports sind **nicht** auf dem Host veröffentlicht, sondern nur im Compose-Netz.
+- Vorschau und Livegang teilen sich den Port: mit gültigem Freigabe-Cookie zeigt der
+  Listener den Build aus der Freigabe, ohne Cookie den jüngsten Release.
+- `SF_SITES_PORT_BASE`, `SF_SITES_PORT_COUNT` und `SF_SITES_TAILNET_PORT_BASE` halten die
+  Bereiche zusammen; eine Änderung braucht immer auch eine neue `serve.json` und damit
+  einen Rebuild des Tailscale-Images.
+- Reicht der Bereich nicht, steigt `SF_SITES_PORT_COUNT` — dann müssen `serve.json` und
+  `expose` in `compose.yaml` mitwachsen.
+
+`deploy_target` an einer Website entscheidet, ob dieser Port im Tailnet erreichbar ist:
+
+- `tailscale` (Standard): der Listener bindet im Compose-Netz, `tailscale serve` reicht ihn
+  als `https://<Knoten>:8443/` weiter.
+- `static`: der Listener bindet nur auf `127.0.0.1`. Die Seiten werden ausgeliefert, sind
+  aber nicht über den Tailnet-Port erreichbar; die Plattform zeigt dafür keine Adresse an.
+
+Ein KI-Auftrag, der Seiten schreibt, reiht anschließend automatisch einen Build ein, damit
+Plan und Markdown im nächsten Build landen.
+
 ### Ersteinrichtung
 
 Nach dem ersten Start hat die Plattform **kein Konto**. `https://<SF_TS_NODE_NAME>.<SF_TAILNET_DOMAIN>` öffnen, dann
@@ -162,6 +189,44 @@ docker compose logs --tail=200 app
 ```
 
 `SF_LOG_LEVEL` steuert die Ausführlichkeit (`info` als Default, `debug` bei der Fehlersuche).
+
+## Template-Audit
+
+Die Website-Vorlage unter `templates/astro-site` hat ein eigenes Lockfile, taucht im
+Wurzel-`npm audit` also nicht auf. Die CI-Stufe „Audit the site template“ prüft sie
+trotzdem — aber nicht auf einen sauberen Baum, sondern auf **neue** Advisories.
+
+Der Grund: die Vorlage läuft bewusst noch auf Astro 5.x. Der Sprung auf 7 ist ein
+Breaking Change mit eigener Ausgabe, und die 18 bekannten Advisories (u. a. AVIF-RCE in
+Astro, `sharp`/libvips, Zod) sind bis dahin dokumentiertes Risiko, kein Versehen. Eine
+Stufe, die ab dem ersten Lauf rot ist, wird ignoriert; diese hier schlägt nur an, wenn
+etwas **dazukommt**.
+
+- **Bekannte Advisories:** `.github/template-audit-baseline.json`. Jeder Eintrag braucht
+  `id`, `package`, `severity`, `title` **und `reason`** — die Begründung ist Pflicht, nicht
+  Beiwerk: sie ist der Unterschied zwischen „beschlossen" und „unterdrückt". Fehlt sie,
+  schlägt die Stufe mit Exit 1 fehl.
+- **Prüfung gegen den Report:** `package`, `severity` und `title` werden mit dem
+  Audit-Report verglichen. Weicht eine Zeile ab (etwa weil eine Schwere hochgestuft
+  wurde), schlägt die Stufe mit Exit 1 fehl — die Baseline soll den Report beschreiben,
+  nicht eine ältere Fassung davon.
+- **Neues Advisory:** Die Stufe schlägt fehl und nennt die GHSA-ID. Entweder die
+  Abhängigkeit beheben, oder — wenn das wie beim Astro-Sprung nicht in diesen PR gehört —
+  den Eintrag mit Begründung im **selben Commit** ergänzen.
+- **Behobenes Advisory:** Die Stufe bleibt grün und meldet `resolved <ID> — remove it …`.
+  Den Eintrag dann entfernen, damit die Baseline die Wirklichkeit beschreibt.
+- **Unlesbarer Report:** Ändert `npm audit` sein JSON-Format, kann das Skript keine
+  Advisory-IDs mehr bilden. Damit die Stufe dann nicht stillschweigend grün wird — alle
+  Baseline-Zeilen sähen „behoben" aus, obwohl sie es nicht sind — bricht sie mit Exit 2
+  ab, sobald der Report betroffene Pakete zählt, aber nichts gelesen werden konnte.
+  Einzelne `via`-Verweise ohne eigene Advisory-ID sind dagegen normal (transitive Kette)
+  und werden als solche gemeldet.
+- **Lokal prüfen:** `node .github/scripts/template-audit.mjs` (Exit 0 = keine neuen,
+  Exit 1 = neue/abweichende/undokumentierte Zeile, Exit 2 = Audit nicht ausführbar oder
+  nicht lesbar, etwa ohne Registry-Zugang).
+
+Die Baseline wird nicht automatisch geschrieben: sie ist eine Entscheidung, und eine
+Entscheidung braucht einen Menschen, der sie im Diff sieht.
 
 ## Health
 
