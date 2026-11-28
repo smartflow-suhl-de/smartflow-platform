@@ -217,6 +217,22 @@ function validateDetails(
       values[field] = null;
       continue;
     }
+    // The website is normalised first: `url.href` can be longer than the raw
+    // input, and a stored value that no later PATCH accepts would block the
+    // whole form, because the payload always carries every field.
+    if (field === 'website') {
+      const website = normaliseWebsite(value);
+      if (website === null) {
+        fields[field] = 'Please enter a valid http or https address.';
+        continue;
+      }
+      if (website.length > DETAIL_LIMITS[field]) {
+        fields[field] = `Please use at most ${DETAIL_LIMITS[field]} characters.`;
+        continue;
+      }
+      values[field] = website;
+      continue;
+    }
     if (value.length > DETAIL_LIMITS[field]) {
       fields[field] = `Please use at most ${DETAIL_LIMITS[field]} characters.`;
       continue;
@@ -227,15 +243,6 @@ function validateDetails(
     }
     if (field === 'postal_code' && !POSTAL_CODE_PATTERN.test(value)) {
       fields[field] = 'Please enter a valid postal code.';
-      continue;
-    }
-    if (field === 'website') {
-      const website = normaliseWebsite(value);
-      if (website === null) {
-        fields[field] = 'Please enter a valid http or https address.';
-        continue;
-      }
-      values[field] = website;
       continue;
     }
     values[field] = value;
@@ -901,6 +908,10 @@ export function register(ctx: PluginContext): void {
     // soon as the status is committed, so a tenant database problem can never
     // leave a real resume unrecorded. The gap is flagged and replayed instead.
     emitSafely(status === 'suspended' ? 'tenant.suspended' : 'tenant.resumed', { tenantId: id });
+    // The effect of a suspension must not depend on the event log: a failed
+    // insert would leave live sessions and a cached handle on a suspended
+    // tenant until the next restart. The event stays the audit trail.
+    if (status === 'suspended') ctx.releaseTenant(id);
     if (status === 'active') syncProfile(updated);
     return toTenant(updated);
   }
@@ -938,6 +949,8 @@ export function register(ctx: PluginContext): void {
    * never patched again would keep a stale copy forever, and the marker would
    * only be visible to whoever reads the tenant detail.
    */
+  const REPLAY_BATCH = 25;
+
   function replayPendingProfiles(): void {
     const rows = db
       .prepare(
@@ -946,16 +959,41 @@ export function register(ctx: PluginContext): void {
       )
       .all() as TenantRow[];
     if (rows.length === 0) return;
-    for (const row of rows) {
-      // A suspended tenant has no database to mirror into; it is replayed on
-      // resume, so trying here would only log the expected 403.
-      if (row.status !== 'active') continue;
-      syncProfile(row);
+
+    // A suspended tenant has no database to mirror into; it is replayed on
+    // resume, so trying here would only record the expected 403. It must not be
+    // counted as replayed either.
+    const active = rows.filter((row) => row.status === 'active');
+    let healed = 0;
+    for (let index = 0; index < active.length; index += 1) {
+      const row = active[index] as TenantRow;
+      try {
+        syncProfile(row);
+      } catch (error) {
+        // One broken tenant database must not stop the replay of the others.
+        log.error({ err: error, tenantId: row.id }, 'tenant profile backlog could not be replayed');
+        continue;
+      }
+      const after = db.prepare('select profile_pending from tenants where id = ?').get(row.id) as
+        { profile_pending: number } | undefined;
+      if (after?.profile_pending === 0) healed += 1;
+      // Yield between batches so a long backlog cannot block the event loop.
+      if ((index + 1) % REPLAY_BATCH === 0) {
+        log.info({ processed: index + 1, total: active.length }, 'tenant profile backlog running');
+      }
     }
-    log.info({ tenants: rows.length }, 'tenant profile backlog replayed at startup');
+    log.info(
+      { healed, pending: active.length - healed, skipped: rows.length - active.length },
+      'tenant profile backlog replayed at startup',
+    );
   }
 
-  replayPendingProfiles();
+  // After every plugin has registered its tenant migrations: a replay during
+  // `register` would open and cache a tenant database before the other plugins
+  // added their tables, and that handle is never migrated again.
+  app.addHook('onReady', async () => {
+    replayPendingProfiles();
+  });
 
   log.debug(`${manifest.id} plugin registered`);
 }

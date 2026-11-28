@@ -685,6 +685,137 @@ test('a unique constraint on another column is not reported as a slug clash', as
   assert.equal(body.error.fields?.slug, undefined);
 });
 
+test('a suspension takes effect even when the event log cannot be written', async (t) => {
+  const ctx = await createTestApp();
+  t.after(() => ctx.close());
+  const cookie = await ctx.signIn();
+
+  const tenant = (
+    await ctx.app.inject({
+      method: 'POST',
+      url: '/api/v1/tenants',
+      headers: { cookie },
+      payload: { name: 'Rho GmbH', city: 'Altstadt', legal_name: 'Rho GmbH' },
+    })
+  ).json() as Tenant;
+
+  // A tenant session and an open handle: exactly what a suspension has to cut.
+  const tenantUser = await ctx.signIn('chef@rho.example', 'tenant_admin');
+  void tenantUser;
+  const held = ctx.tenantDb(tenant.id);
+  held.prepare('select display_name from tenant_profile where id = ?').get(tenant.id);
+
+  ctx.db.exec(
+    "create trigger event_blocked before insert on events when new.name like 'tenant.%' begin select raise(abort, 'blocked'); end",
+  );
+
+  const suspended = await ctx.app.inject({
+    method: 'POST',
+    url: `/api/v1/tenants/${tenant.id}/suspend`,
+    headers: { cookie },
+  });
+  assert.equal(suspended.statusCode, 200);
+  const events = ctx.db
+    .prepare("select count(*) as count from events where name = 'tenant.suspended'")
+    .get() as { count: number };
+  assert.equal(events.count, 0);
+
+  // The platform row is the truth, the cached handle is not.
+  const row = ctx.db.prepare('select status from tenants where id = ?').get(tenant.id) as {
+    status: string;
+  };
+  assert.equal(row.status, 'suspended');
+  assert.throws(
+    () => ctx.tenantDb(tenant.id),
+    (error: Error & { code?: string }) => error.code === 'tenant_suspended',
+  );
+  // The handle a plugin may still hold was closed, so it cannot keep reading.
+  assert.throws(() => held.prepare('select display_name from tenant_profile').all());
+
+  // A repeat stays a no-op and does not resurrect the tenant.
+  const again = await ctx.app.inject({
+    method: 'POST',
+    url: `/api/v1/tenants/${tenant.id}/suspend`,
+    headers: { cookie },
+  });
+  assert.equal(again.statusCode, 200);
+  assert.throws(
+    () => ctx.tenantDb(tenant.id),
+    (error: Error & { code?: string }) => error.code === 'tenant_suspended',
+  );
+
+  ctx.db.exec('drop trigger event_blocked');
+
+  // And a resume works again afterwards.
+  const resumed = await ctx.app.inject({
+    method: 'POST',
+    url: `/api/v1/tenants/${tenant.id}/resume`,
+    headers: { cookie },
+  });
+  assert.equal(resumed.statusCode, 200);
+  const healed = await ctx.app.inject({
+    method: 'GET',
+    url: `/api/v1/tenants/${tenant.id}`,
+    headers: { cookie },
+  });
+  assert.equal(healed.statusCode, 200);
+});
+
+test('a website that grows while normalising cannot block the form', async (t) => {
+  const ctx = await createTestApp();
+  t.after(() => ctx.close());
+  const cookie = await ctx.signIn();
+
+  const tenant = (
+    await ctx.app.inject({
+      method: 'POST',
+      url: '/api/v1/tenants',
+      headers: { cookie },
+      payload: { name: 'Albatros GmbH', city: 'Altstadt' },
+    })
+  ).json() as Tenant;
+
+  // 52 characters in, 177 out: percent-encoding expands every umlaut to six,
+  // so the normalised value crosses the limit the raw one is still under.
+  const short = `https://leuchtturm.example/${'ü'.repeat(25)}`;
+  assert.ok(short.length <= 160, String(short.length));
+  const stored = await ctx.app.inject({
+    method: 'PATCH',
+    url: `/api/v1/tenants/${tenant.id}`,
+    headers: { cookie },
+    payload: { website: short },
+  });
+  assert.equal(stored.statusCode, 422);
+  const fieldError = stored.json() as { error: { fields?: Record<string, string> } };
+  assert.match(fieldError.error.fields?.website ?? '', /at most 160 characters/);
+
+  // Whatever the route accepted must be accepted again: the form always sends
+  // every field, so one unusable stored value would freeze the whole tenant.
+  const fitting = `https://leuchtturm.example/${'ü'.repeat(10)}`;
+  assert.equal(
+    (
+      await ctx.app.inject({
+        method: 'PATCH',
+        url: `/api/v1/tenants/${tenant.id}`,
+        headers: { cookie },
+        payload: { website: fitting },
+      })
+    ).statusCode,
+    200,
+  );
+  const row = ctx.db.prepare('select website from tenants where id = ?').get(tenant.id) as {
+    website: string;
+  };
+  assert.ok(row.website.length <= 160, `${row.website.length}`);
+  const again = await ctx.app.inject({
+    method: 'PATCH',
+    url: `/api/v1/tenants/${tenant.id}`,
+    headers: { cookie },
+    payload: { website: row.website },
+  });
+  assert.equal(again.statusCode, 200);
+});
+
 test('the website field only accepts http and https addresses', async (t) => {
   const ctx = await createTestApp();
   t.after(() => ctx.close());
@@ -901,6 +1032,54 @@ test('a failed profile sync in PATCH keeps the change and the event', async (t) 
     .prepare('select city from tenant_profile where id = ?')
     .get(tenant.id) as { city: string | null };
   assert.equal(profile.city, 'Neustadt');
+  const tables = tenantDb
+    .prepare("select name from sqlite_master where type = 'table' and name = 'web_sites'")
+    .get() as { name: string } | undefined;
+  assert.equal(tables?.name, 'web_sites');
+});
+
+test('a replay at boot opens the tenant database with every plugin migration', async (t) => {
+  const ctx = await createTestApp();
+  t.after(() => ctx.close());
+  const cookie = await ctx.signIn();
+
+  const tenant = (
+    await ctx.app.inject({
+      method: 'POST',
+      url: '/api/v1/tenants',
+      headers: { cookie },
+      payload: { name: 'Kormoran GmbH', city: 'Altstadt' },
+    })
+  ).json() as Tenant;
+  const file = join(ctx.dataDir, 'tenants', `${tenant.id}.sqlite`);
+
+  // The tenant database must not exist when the process starts: the replay is
+  // then the *first* caller of `tenantDb`, and whatever it caches is what every
+  // later request reads. Files are removed while the app is still open, so the
+  // restart sees a directory it has to create.
+  ctx.db.prepare('update tenants set profile_pending = 1 where id = ?').run(tenant.id);
+  await ctx.app.close();
+  for (const suffix of ['', '-wal', '-shm']) rmSync(`${file}${suffix}`, { force: true });
+
+  const restarted = await createTestApp({}, { dataDir: ctx.dataDir });
+  t.after(() => restarted.close());
+  await restarted.app.ready();
+
+  const healed = restarted.db
+    .prepare('select profile_pending from tenants where id = ?')
+    .get(tenant.id) as { profile_pending: number };
+  assert.equal(healed.profile_pending, 0);
+
+  // Opened by the replay: the handle is cached, so a missing migration here
+  // would stay missing for the whole life of the process.
+  const tenantDb = openDatabase(file);
+  t.after(() => tenantDb.close());
+  const tables = tenantDb
+    .prepare("select name from sqlite_master where type = 'table' order by name")
+    .all() as Array<{ name: string }>;
+  const names = tables.map((row) => row.name);
+  assert.ok(names.includes('tenant_profile'), names.join(','));
+  assert.ok(names.includes('web_sites'), names.join(','));
 });
 
 test('the tenant detail reports the pending profile sync and the stats count it', async (t) => {
@@ -1185,6 +1364,8 @@ test('a recorded backlog is replayed when the plugin starts again', async (t) =>
   // A restart replays the backlog without anyone patching the tenant.
   const restarted = await createTestApp({}, { dataDir: ctx.dataDir });
   t.after(() => restarted.close());
+  // `listen` in production; the replay runs in `onReady`, which fires here.
+  await restarted.app.ready();
 
   const healed = restarted.db
     .prepare('select profile_pending from tenants where id = ?')
@@ -1196,6 +1377,54 @@ test('a recorded backlog is replayed when the plugin starts again', async (t) =>
     .prepare('select city from tenant_profile where id = ?')
     .get(tenant.id) as { city: string | null };
   assert.equal(profile.city, 'Neustadt');
+  const tables = tenantDb
+    .prepare("select name from sqlite_master where type = 'table' and name = 'web_sites'")
+    .get() as { name: string } | undefined;
+  assert.equal(tables?.name, 'web_sites');
+});
+
+test('a replay at boot opens the tenant database with every plugin migration', async (t) => {
+  const ctx = await createTestApp();
+  t.after(() => ctx.close());
+  const cookie = await ctx.signIn();
+
+  const tenant = (
+    await ctx.app.inject({
+      method: 'POST',
+      url: '/api/v1/tenants',
+      headers: { cookie },
+      payload: { name: 'Kormoran GmbH', city: 'Altstadt' },
+    })
+  ).json() as Tenant;
+  const file = join(ctx.dataDir, 'tenants', `${tenant.id}.sqlite`);
+
+  // The tenant database must not exist when the process starts: the replay is
+  // then the *first* caller of `tenantDb`, and whatever it caches is what every
+  // later request reads. Files are removed while the app is still open, so the
+  // restart sees a directory it has to create.
+  ctx.db.prepare('update tenants set profile_pending = 1 where id = ?').run(tenant.id);
+  await ctx.app.close();
+  for (const suffix of ['', '-wal', '-shm']) rmSync(`${file}${suffix}`, { force: true });
+
+  const restarted = await createTestApp({}, { dataDir: ctx.dataDir });
+  t.after(() => restarted.close());
+  await restarted.app.ready();
+
+  const healed = restarted.db
+    .prepare('select profile_pending from tenants where id = ?')
+    .get(tenant.id) as { profile_pending: number };
+  assert.equal(healed.profile_pending, 0);
+
+  // Opened by the replay: the handle is cached, so a missing migration here
+  // would stay missing for the whole life of the process.
+  const tenantDb = openDatabase(file);
+  t.after(() => tenantDb.close());
+  const tables = tenantDb
+    .prepare("select name from sqlite_master where type = 'table' order by name")
+    .all() as Array<{ name: string }>;
+  const names = tables.map((row) => row.name);
+  assert.ok(names.includes('tenant_profile'), names.join(','));
+  assert.ok(names.includes('web_sites'), names.join(','));
 });
 
 test('a constraint that is not about uniqueness is not reported as a duplicate', async (t) => {
