@@ -672,10 +672,14 @@ export interface Messages {
     deliveryUrlTitle: string;
     deliveryUrlHint: string;
     deliveryUrlMissing: string;
+    deliveryUrlLocalOnly: string;
     previewAction: string;
     previewStarting: string;
     previewOpened: string;
     previewNeedsBuild: string;
+    previewLocalOnly: string;
+    deliveryOpenAction: string;
+    deliveryCopyFailed: string;
     publishAction: string;
     publishing: string;
     publishBlocked: string;
@@ -1460,10 +1464,16 @@ const DE: Messages = {
       'Wird ausgeliefert, sobald eine Freigabe vorliegt oder ein Build veröffentlicht ist.',
     deliveryUrlMissing:
       'Noch nicht veröffentlicht — die Adresse antwortet erst nach Freigabe oder Livegang.',
+    deliveryUrlLocalOnly:
+      'Diese Website läuft als lokale Variante: sie wird von der API nur auf 127.0.0.1 ausgeliefert und hat deshalb keine Adresse im Tailnet.',
     previewAction: 'Vorschau öffnen',
     previewStarting: 'Vorschau wird erzeugt …',
     previewOpened: 'Vorschau geöffnet. Der Link gilt zwei Stunden und zeigt genau diesen Build.',
     previewNeedsBuild: 'Erst ein erfolgreicher Build lässt sich ansehen.',
+    previewLocalOnly:
+      'Für diese lokale Variante gibt es keinen Vorschau-Link — sie läuft nur auf dem Server. Publizieren Sie sie, oder stellen Sie das Ziel auf Tailnet.',
+    deliveryOpenAction: 'Seite öffnen',
+    deliveryCopyFailed: 'Adresse konnte nicht kopiert werden. Markieren Sie sie von Hand.',
     publishAction: 'Veröffentlichen',
     publishing: 'Wird veröffentlicht …',
     publishBlocked:
@@ -2246,10 +2256,16 @@ const EN: Messages = {
     deliveryUrlTitle: 'Address',
     deliveryUrlHint: 'Served once an approval exists or a build has been published.',
     deliveryUrlMissing: 'Not published yet — the address answers only after approval or go-live.',
+    deliveryUrlLocalOnly:
+      'This website runs as a local variant: the API serves it on 127.0.0.1 only, so it has no tailnet address.',
+    deliveryOpenAction: 'Open site',
+    deliveryCopyFailed: 'Could not copy the address. Select it and copy it manually.',
     previewAction: 'Open preview',
     previewStarting: 'Creating preview …',
     previewOpened: 'Preview opened. The link is valid for two hours and covers exactly this build.',
     previewNeedsBuild: 'A successful build is required first.',
+    previewLocalOnly:
+      'A local variant has no preview link — it runs on the server only. Publish it, or switch the target to tailnet.',
     publishAction: 'Publish',
     publishing: 'Publishing …',
     publishBlocked: 'Publishing needs a successful build and the client approval.',

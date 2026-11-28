@@ -190,6 +190,31 @@ docker compose logs --tail=200 app
 
 `SF_LOG_LEVEL` steuert die Ausführlichkeit (`info` als Default, `debug` bei der Fehlersuche).
 
+## Template-Audit
+
+Die Website-Vorlage unter `templates/astro-site` hat ein eigenes Lockfile, taucht im
+Wurzel-`npm audit` also nicht auf. Die CI-Stufe „Audit the site template“ prüft sie
+trotzdem — aber nicht auf einen sauberen Baum, sondern auf **neue** Advisories.
+
+Der Grund: die Vorlage läuft bewusst noch auf Astro 5.x. Der Sprung auf 7 ist ein
+Breaking Change mit eigener Ausgabe, und die 18 bekannten Advisories (u. a. AVIF-RCE in
+Astro, `sharp`/libvips, Zod) sind bis dahin dokumentiertes Risiko, kein Versehen. Eine
+Stufe, die ab dem ersten Lauf rot ist, wird ignoriert; diese hier schlägt nur an, wenn
+etwas **dazukommt**.
+
+- **Bekannte Advisories:** `.github/template-audit-baseline.json` (ID, Paket, Schwere,
+  Titel, Begründung).
+- **Neues Advisory:** Die Stufe schlägt fehl und nennt die GHSA-ID. Entweder die
+  Abhängigkeit beheben, oder — wenn das wie beim Astro-Sprung nicht in diesen PR gehört —
+  den Eintrag mit Begründung im **selben Commit** ergänzen.
+- **Behobenes Advisory:** Die Stufe bleibt grün und meldet `resolved <ID> — remove it …`.
+  Den Eintrag dann entfernen, damit die Baseline die Wirklichkeit beschreibt.
+- **Lokal prüfen:** `node .github/scripts/template-audit.mjs` (Exit 0 = keine neuen,
+  Exit 1 = neue, Exit 2 = Audit selbst nicht ausführbar, etwa ohne Registry-Zugang).
+
+Die Baseline wird nicht automatisch geschrieben: sie ist eine Entscheidung, und eine
+Entscheidung braucht einen Menschen, der sie im Diff sieht.
+
 ## Health
 
 ```bash

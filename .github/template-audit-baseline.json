@@ -1,0 +1,113 @@
+{
+  "reason": "Astro 5.x advisories; the fix is the Astro 7 major upgrade, tracked as its own issue",
+  "advisories": [
+    {
+      "id": "GHSA-26w7-cxv4-gfx2",
+      "package": "astro",
+      "severity": "critical",
+      "title": "Astro: Remote code execution through AVIF image optimization"
+    },
+    {
+      "id": "GHSA-2pvr-wf23-7pc7",
+      "package": "astro",
+      "severity": "high",
+      "title": "Astro: Host header SSRF in prerendered error page fetch"
+    },
+    {
+      "id": "GHSA-376h-93r7-7g6f",
+      "package": "astro",
+      "severity": "moderate",
+      "title": "Astro: Authorization bypass from missing path-segment boundary check when stripping the configured base"
+    },
+    {
+      "id": "GHSA-4g3v-8h47-v7g6",
+      "package": "astro",
+      "severity": "moderate",
+      "title": "Astro: Reflected XSS via unescaped View Transition animation properties"
+    },
+    {
+      "id": "GHSA-7pw4-f3q4-r2p2",
+      "package": "astro",
+      "severity": "low",
+      "title": "Astro: Cross-site scripting via unescaped transition:* directive values on hydrated islands"
+    },
+    {
+      "id": "GHSA-8hv8-536x-4wqp",
+      "package": "astro",
+      "severity": "high",
+      "title": "Astro: Reflected XSS via unescaped slot name"
+    },
+    {
+      "id": "GHSA-98hj-9722-w3j8",
+      "package": "astro",
+      "severity": "moderate",
+      "title": "Astro: Reflected/Stored XSS via unescaped <script>/<style> tag content in JSX/MDX rendering"
+    },
+    {
+      "id": "GHSA-f48w-9m4c-m7f5",
+      "package": "astro",
+      "severity": "moderate",
+      "title": "Astro: XSS via unescaped spread attribute names in renderHTMLElement (incomplete fix for CVE-2026-54298)"
+    },
+    {
+      "id": "GHSA-f88m-g3jw-g9cj",
+      "package": "sharp",
+      "severity": "high",
+      "title": "sharp inherited vulnerabilities in libvips: CVE-2026-33327, CVE-2026-33328, CVE-2026-35590, CVE-2026-35591"
+    },
+    {
+      "id": "GHSA-g7r4-m6w7-qqqr",
+      "package": "esbuild",
+      "severity": "low",
+      "title": "esbuild allows arbitrary file read when running the development server on Windows"
+    },
+    {
+      "id": "GHSA-j687-52p2-xcff",
+      "package": "astro",
+      "severity": "moderate",
+      "title": "Astro: XSS in define:vars via incomplete </script> tag sanitization"
+    },
+    {
+      "id": "GHSA-jrpj-wcv7-9fh9",
+      "package": "astro",
+      "severity": "moderate",
+      "title": "Astro: XSS via Unescaped Attribute Names in Spread Props"
+    },
+    {
+      "id": "GHSA-mh32-jxcr-mh9f",
+      "package": "astro",
+      "severity": "low",
+      "title": "Astro: XSS via attribute injection in dynamic tag names"
+    },
+    {
+      "id": "GHSA-mrhx-c7xc-m3w5",
+      "package": "zod",
+      "severity": "high",
+      "title": "Zod can exhaust memory while validating oversized constrained collections"
+    },
+    {
+      "id": "GHSA-r3h5-4585-7x3w",
+      "package": "astro",
+      "severity": "moderate",
+      "title": "Astro: Image endpoint in @astrojs/node can read files from a case-variant sibling of the output directory on case-sensitive filesystems"
+    },
+    {
+      "id": "GHSA-rgj7-g3m4-5g8c",
+      "package": "sharp",
+      "severity": "high",
+      "title": "sharp: Vulnerabilities in libheif: GHSA-g89c-p67h-r497 and GHSA-2jg2-4ch7-h545"
+    },
+    {
+      "id": "GHSA-wq5f-xc86-pv6w",
+      "package": "sharp",
+      "severity": "high",
+      "title": "sharp : Vulnerability in librsvg dependency CVE-2026-96889"
+    },
+    {
+      "id": "GHSA-xr5h-phrj-8vxv",
+      "package": "astro",
+      "severity": "low",
+      "title": "Astro: Server island encrypted parameters vulnerable to cross-component replay"
+    }
+  ]
+}

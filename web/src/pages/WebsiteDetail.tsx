@@ -13,9 +13,9 @@ import { ApiError, api, isAbortError } from '../lib/api';
 import { formatApiError, formatDateTime, type Locale, type Messages } from '../lib/i18n';
 import {
   approvalStateTone,
-  canPreview,
   canPublish,
   deliveryUrlState,
+  previewState,
   formatBuildDuration,
   siteStatusTone,
 } from '../lib/websites';
@@ -49,6 +49,7 @@ export function WebsiteDetailPage({ siteId, role, locale, messages }: WebsiteDet
   const [busy, setBusy] = useState<string | null>(null);
   const [approvalLink, setApprovalLink] = useState<WebsiteApprovalLink | null>(null);
   const [copied, setCopied] = useState(false);
+  const [siteCopied, setSiteCopied] = useState(false);
   const [pendingDelete, setPendingDelete] = useState(false);
 
   const [goal, setGoal] = useState('');
@@ -97,8 +98,11 @@ export function WebsiteDetailPage({ siteId, role, locale, messages }: WebsiteDet
     lastBuild === null
       ? null
       : (approvals.find((entry) => entry.build_id === lastBuild.id) ?? null);
-  const previewable = canPreview(lastBuild);
-  const urlState = deliveryUrlState({ url: detail?.url ?? null });
+  const preview = previewState(lastBuild, { deployTarget: detail?.deploy_target ?? null });
+  const urlState = deliveryUrlState({
+    url: detail?.url ?? null,
+    deploy_target: detail?.deploy_target ?? null,
+  });
   const publishable = canPublish(role, lastBuild, approvals, {
     requireApproval: detail?.require_approval !== false,
     released: detail?.release?.build_id === lastBuild?.id,
@@ -156,6 +160,27 @@ export function WebsiteDetailPage({ siteId, role, locale, messages }: WebsiteDet
       }
     } finally {
       setBusy(null);
+    }
+  }
+
+  /**
+   * The delivery address is a link that survives the panel: whoever looks at the
+   * site wants to hand it to a customer, so open and copy live next to it rather
+   * than only in the browser's address bar.
+   */
+  async function handleOpenSite(): Promise<void> {
+    if (!detail || !detail.url) return;
+    window.open(detail.url, '_blank', 'noopener,noreferrer');
+  }
+
+  async function handleCopySite(): Promise<void> {
+    if (!detail || !detail.url) return;
+    try {
+      await navigator.clipboard.writeText(detail.url);
+      setSiteCopied(true);
+      window.setTimeout(() => setSiteCopied(false), 2_000);
+    } catch {
+      setError(messages.websites.deliveryCopyFailed);
     }
   }
 
@@ -277,8 +302,14 @@ export function WebsiteDetailPage({ siteId, role, locale, messages }: WebsiteDet
             </Button>
             <Button
               variant="secondary"
-              disabled={busy !== null || !previewable}
-              title={previewable ? undefined : messages.websites.previewNeedsBuild}
+              disabled={busy !== null || preview !== 'ready'}
+              title={
+                preview === 'ready'
+                  ? undefined
+                  : preview === 'local-only'
+                    ? messages.websites.previewLocalOnly
+                    : messages.websites.previewNeedsBuild
+              }
               onClick={() => void handlePreview()}
             >
               {busy === 'preview'
@@ -363,8 +394,18 @@ export function WebsiteDetailPage({ siteId, role, locale, messages }: WebsiteDet
                     {detail.url}
                   </a>
                 </p>
+                <div className="sf-page-actions">
+                  <Button variant="secondary" onClick={() => void handleOpenSite()}>
+                    {messages.websites.deliveryOpenAction}
+                  </Button>
+                  <Button variant="ghost" onClick={() => void handleCopySite()}>
+                    {siteCopied ? messages.websites.copied : messages.websites.copyLink}
+                  </Button>
+                </div>
                 <p className="sf-card-text">{messages.websites.deliveryUrlHint}</p>
               </>
+            ) : urlState === 'local-only' ? (
+              <p className="sf-card-text">{messages.websites.deliveryUrlLocalOnly}</p>
             ) : (
               <p className="sf-card-text">{messages.websites.deliveryUrlMissing}</p>
             )}

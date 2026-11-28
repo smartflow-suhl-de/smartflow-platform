@@ -6,6 +6,7 @@ import {
   deliveryUrlState,
   designCssExcerpt,
   fieldIssues,
+  previewState,
 } from '../src/lib/websites.ts';
 
 /**
@@ -62,6 +63,29 @@ describe('delivery url and preview in the panel', () => {
     assert.equal(deliveryUrlState({ url: 'https://smf-abc.nodes.example/' }), 'ready');
     assert.equal(deliveryUrlState({ url: null }), 'missing');
     assert.equal(deliveryUrlState({ url: '' }), 'missing');
+  });
+
+  it('does not offer a preview link for a local variant', () => {
+    // `static` sites are served on loopback by design, so the API mints no
+    // preview URL and answers 409. An enabled button that always fails reads as
+    // "your build is broken".
+    assert.equal(previewState({ status: 'ok' }), 'ready');
+    assert.equal(previewState({ status: 'ok' }, { deployTarget: 'tailscale' }), 'ready');
+    assert.equal(previewState({ status: 'failed' }), 'needs-build');
+    assert.equal(previewState(null), 'needs-build');
+    assert.equal(previewState({ status: 'ok' }, { deployTarget: 'static' }), 'local-only');
+    assert.equal(previewState(null, { deployTarget: 'static' }), 'local-only');
+  });
+
+  it('explains a missing address differently for a local variant', () => {
+    // "Not published yet" would promise an address that will never exist.
+    assert.equal(deliveryUrlState({ url: null, deploy_target: 'static' }), 'local-only');
+    assert.equal(deliveryUrlState({ url: null, deploy_target: 'tailscale' }), 'missing');
+    assert.equal(deliveryUrlState({ url: null }), 'missing');
+    assert.equal(
+      deliveryUrlState({ url: 'https://smf-abc.nodes.example/', deploy_target: 'static' }),
+      'ready',
+    );
   });
 
   it('keeps the measurement of a rejected spec', () => {
